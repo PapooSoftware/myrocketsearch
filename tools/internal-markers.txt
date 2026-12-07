@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Internal references that the published documents may not carry, one pattern
+# per line. Read by tools/check-references.mjs and enforced in
+# `npm run test:native`.
+#
+# Each line is a regular expression source. This file is exempt from its own
+# check, because it has to name what it looks for — and for the same reason the
+# person's name, the loop name and the board path are written with an empty
+# group: the published file must not carry them either. The empty group changes
+# no match, only the spelling.
+
+# Work-item numbers: the letter K, three digits and an optional suffix such as a,
+# b or e2. The negative lookahead keeps a four-digit number out. The second line
+# catches the placeholder form that a document uses when it explains the numbers.
+\bK-\d{3}(?!\d)[a-z0-9]*\b
+\bK-\d[xx]{2}\b
+
+# The person's name from the project's decision notes.
+\bCars(?:)ten\b
+
+# The autonomous work loop and its branch names.
+\byes(?:)loop\b
+
+# A path into the private board.
+\bown/(?:)board\b
+
+# References to the review stages of the work process.
+\bcold (?:review|check)\b
+\bconsequence review\b
+\bfollow-up (?:review|check)\b
+\bsecurity review\b
+\breview findings?\b
+# A finding belongs to the workflow only together with the stage it came from;
+# "the findings of the survey" is ordinary prose and stays.
+\bfindings? of the (?:cold |consequence |security |follow-up )?(?:review|check)\b

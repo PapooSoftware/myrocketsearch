@@ -1,0 +1,69 @@
+{
+  "name": "myrocketsearch",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Extended message search with filters and optional agent search for Rocket.Chat",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PapooSoftware/myrocketsearch.git"
+  },
+  "homepage": "https://github.com/PapooSoftware/myrocketsearch",
+  "bugs": {
+    "url": "https://github.com/PapooSoftware/myrocketsearch/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
+    "typecheck:e2e": "tsc --noEmit -p own/e2e/tsconfig.json",
+    "build:web": "vite build && vite build -c vite.loader.config.ts",
+    "test": "vitest run",
+    "test:ci": "npm ci --no-fund --no-audit && npm test",
+    "analyzer:resources": "node scripts/fetch-analyzer-resources.mjs",
+    "import": "node scripts/import-export.ts",
+    "index": "node scripts/index-messages.ts",
+    "eval:baseline": "node eval/run-baseline.ts",
+    "eval:opensearch": "node eval/run-opensearch.ts",
+    "eval:coverage": "node eval/run-coverage.ts",
+    "eval:compare": "node eval/compare.ts",
+    "test:native": "node --test test/repo-invariants.test.mjs test/testsystem-invariants.test.mjs test/spdx-check.test.mjs test/language-check.test.mjs test/config-reference.test.mjs test/docs-invariants.test.mjs test/references-check.test.mjs && node tools/check-language.mjs . --strict && node tools/check-references.mjs . --documents --strict",
+    "cleanup:test-indices": "node scripts/cleanup-test-indices.ts",
+    "check:spdx": "node tools/check-spdx.mjs",
+    "docs:config": "node scripts/generate-config-reference.ts",
+    "rcsearch": "node src/cli/rcsearch.ts",
+    "serve": "node src/cli/rcsearch.ts server",
+    "setup": "node src/cli/rcsearch.ts setup",
+    "doctor": "node src/cli/rcsearch.ts doctor",
+    "compat": "node scripts/compat-check.ts",
+    "index:backfill": "node src/cli/rcsearch.ts backfill",
+    "index:rebuild": "node src/cli/rcsearch.ts rebuild",
+    "index:stream": "node src/cli/rcsearch.ts stream",
+    "index:status": "node src/cli/rcsearch.ts status",
+    "index:reconcile": "node src/cli/rcsearch.ts reconcile",
+    "index:extract": "node src/cli/rcsearch.ts extract"
+  },
+  "dependencies": {
+    "@opensearch-project/opensearch": "^3.5.1",
+    "better-sqlite3": "^13.2.0",
+    "dompurify": "^3.5.1",
+    "fastify": "^5.12.8",
+    "mongodb": "^6.20.0",
+    "streamdown": "^2.8.1",
+    "yaml": "^2.8.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@preact/preset-vite": "^2.10.6",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^24.10.1",
+    "bcryptjs": "^3.0.3",
+    "jsdom": "^29.1.1",
+    "preact": "^11.2.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vitest": "^3.2.4"
+  }
+}

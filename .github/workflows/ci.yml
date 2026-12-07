@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Continuous checks (task 8.1). The commands are the same ones that run locally —
+# this file adds no logic of its own, it calls them:
+#
+#   npm run typecheck   TypeScript in src, web, lib, scripts and test
+#   npm run typecheck:e2e  TypeScript of the browser tests under own/e2e
+#   npm test            vitest (unit and integration tests without services)
+#   npm run test:native invariants (node:test)
+#   npm run check:spdx  SPDX header in the source files
+#   node scripts/generate-config-reference.ts --check   configuration reference current?
+#   npm run build:web   build the interface and the loader
+#   docker compose … config   the shipped compose files stay valid
+#
+# Not part of this run: the browser tests (own/scripts/e2e-run.sh) need a running
+# Rocket.Chat, MongoDB and OpenSearch; the fresh test (deploy/smoke/run.sh) needs
+# around 4 GB of free space and pulls three large images. Both run on the
+# development machine and are documented there.
+#
+# No publishing, no push to a registry: the repository has no remote
+# (PROJECT_RULES 1003).
+
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Types, tests, invariants
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.23.0"
+          cache: npm
+
+      - name: Dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Types
+        run: npm run typecheck
+
+      - name: Types of the browser tests (working material under own/)
+        # Absent in the published repository (`.gitattributes`: `own export-ignore`).
+        if: hashFiles('own/e2e/tsconfig.json') != ''
+        run: npm run typecheck:e2e
+
+      - name: Rules of the release check
+        # The checker and its tests are working material as well; they guard the
+        # export, which only exists in the work repository.
+        if: hashFiles('own/scripts/export-check.test.mjs') != ''
+        run: node --test own/scripts/export-check.test.mjs
+
+      - name: Vitest
+        run: npm test
+
+      - name: Invariants (node:test)
+        run: npm run test:native
+
+      - name: SPDX header in every source file
+        run: npm run check:spdx
+
+      - name: Configuration reference matches the schema
+        run: node scripts/generate-config-reference.ts --check
+
+      - name: Compose files stay valid
+        # The placeholders only fill the mandatory values; the check is the
+        # structure, not an operation. That way a contribution that breaks the
+        # example files fails here and not first at the operator's site.
+        env:
+          OPENSEARCH_INITIAL_ADMIN_PASSWORD: "Xy1!platzhalter"
+          RCSEARCH_MONGO_URL: "mongodb://mrs_search:platzhalter@mongo:27017/rocketchat?replicaSet=rs0&authSource=rocketchat"
+          RCSEARCH_RC_INTERNAL_URL: "http://rocketchat:3000"
+          RCSEARCH_SECRET_KEY: "platzhalter"
+          RCSEARCH_RC_NETWORK: "rc_internal"
+          # The installation's own identity (K-106): the example requires them,
+          # and `init` writes them at the operator's site.
+          RCSEARCH_HOST_PORT: "8080"
+          RCSEARCH_OPENSEARCH_VOLUME: "mrs-ci_opensearch-data"
+          RCSEARCH_SEARCH_VOLUME: "mrs-ci_search-data"
+          RCSEARCH_SUBNET_DEFAULT: "10.99.0.0/24"
+          RCSEARCH_SUBNET_EXTRACT: "10.99.1.0/24"
+          RCSEARCH_SETUP_URL: "http://rocketchat:3000"
+          RCSEARCH_SETUP_ADMIN: "mrs-admin"
+          RCSEARCH_SETUP_PASSWORD: "Xy1!platzhalter"
+          MRS_OS_PASS: "Xy1!platzhalter"
+          MRS_MONGO_ADMIN_PASS: "Xy1!platzhalter"
+          MRS_RC_ADMIN_PASS: "Xy1!platzhalter"
+          MRS_USER_PASS: "Xy1!platzhalter"
+          MRS_READER_PASS: "Xy1!platzhalter"
+          MRS_SEARCH_SECRET: "platzhalter"
+        run: |
+          docker compose -f deploy/compose.example.yml config -q
+          docker compose -p mrs-smoke -f deploy/smoke/compose.yml config -q
+
+      - name: Web bundle
+        run: npm run build:web
+
+      - name: "Compatibility check: call and evaluation (skipped without an instance)"
+        # The script checks the assumptions from own/reports/compat/8.9.md (K-037).
+        # Without an instance the run ends with 0 and a note — there is no running
+        # Rocket.Chat instance here; on the development machine
+        # `npm run compat -- --url … --admin …` runs against the test system.
+        run: node scripts/compat-check.ts --skip-without-instance
+
+  image:
+    name: Build image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: docker build -t myrocketsearch:ci .
+
+      - name: Image starts and answers
+        # Without MongoDB and OpenSearch healthz is 503 — checked here is that the
+        # image starts at all, the entrypoint loads the program and the status
+        # endpoint answers (503 instead of a connection error).
+        run: |
+          docker run -d --name mrs-ci -p 127.0.0.1:18081:8080 \
+            -e RCSEARCH_PORT=8080 myrocketsearch:ci
+          # In the container the service needs around 25 s until it listens (it
+          # opens its connections on start); the health check itself answers
+          # within a second after K-081; the start needs a measured 91 s though
+          # (K-083). Hence 3 minutes of patience and 3 s per call.
+          for i in $(seq 1 60); do
+            code=$(curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/rc-search/healthz || true)
+            if [ "$code" = "503" ] || [ "$code" = "200" ]; then echo "healthz answers $code"; exit 0; fi
+            sleep 2
+          done
+          echo "healthz does not answer"; docker logs mrs-ci; exit 1
+
+      - name: Clean up
+        if: always()
+        run: docker rm -f mrs-ci || true

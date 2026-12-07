@@ -1,0 +1,27 @@
+node_modules/
+dist/
+coverage/
+.env
+*.local
+.yesmem/
+.worktrees/
+/data/
+*.jsonl
+*.jsonl.gz
+
+# Purely local notes and documentation of the operator: not versioned. Everything
+# else under own/ (board, browser tests, reports, dev scripts) stays versioned,
+# because the loops need it — it just does not go into the image or the release.
+# The exception keeps the directory present in a fresh checkout.
+own/local/*
+!own/local/.gitkeep
+
+# Playwright recordings show real messages; they never belong in the
+# repository. The test harness keeps them under .yesmem/tmp, these two entries
+# cover the case that someone tests without the project configuration.
+test-results/
+playwright-report/
+
+# Analyzer resources are generated at setup, not versioned.
+# Origin and licences: NOTICE, section "Analyzer resources".
+/opensearch/resources/

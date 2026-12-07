@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Release exclusion: own/ carries the loops' working material (board, browser
+# tests, loop reports, dev scripts). It stays versioned in the repository,
+# because the loops need it, but it does not belong in a release package. An
+# export through `git archive` therefore leaves it out; the image excludes it as
+# well through .dockerignore.
+#
+# Checked: git archive HEAD | tar -t | grep ^own/ -> no hits.
+
+own export-ignore
+# Working profile of the loops (yesmem verify-claims): internal material, does
+# not belong in a release package. The file stays in the repository because the
+# loops read it under this path; an export leaves it out.
+.yesmem export-ignore
+# Project governance: names the production instance, a local path and the
+# internal traffic rules. Internal by decision, never part of a release.
+PROJECT_RULES.md export-ignore
+# Tests of the loops' dev tools: they import from own/scripts and belong to the
+# same internal side. Without these lines `npm test` fails in the export, where
+# the imported modules do not exist (checked by test/repo-invariants.test.mjs).
+test/live-process.test.ts export-ignore
+test/live-state.test.ts export-ignore

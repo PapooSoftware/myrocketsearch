@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# What does not belong in the build context. The aim is a small context and an
+# image without measurement data: the data extract, test recordings and generated
+# analyzer resources stay out.
+
+# Dependencies and build outputs are created inside the image.
+node_modules
+web/dist
+
+# Working traces and tools of this machine.
+.git
+.gitignore
+.worktrees
+.yesmem
+.env
+.env.*
+compose*.yml
+deploy
+eval
+test
+tools
+# Working material of the loops (board, browser tests, reports, dev scripts):
+# versioned, but never in the image. Release exclusion: .gitattributes.
+own
+# An e2e/ or board/ left behind by a merge stays out.
+e2e
+board
+docs
+*.md
+!README.md
+!LICENSE
+!NOTICE
+*.log
+test-results
+playwright-report
+
+# Third-party material: the analyzer reads the word list at run time from the
+# mounted directory (NOTICE, section "Analyzer resources").
+opensearch/resources

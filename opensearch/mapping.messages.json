@@ -1,0 +1,49 @@
+{
+  "properties": {
+    "id": { "type": "keyword" },
+    "rid": { "type": "keyword" },
+    "tmid": { "type": "keyword" },
+    "u_id": { "type": "keyword" },
+    "u_username": {
+      "type": "keyword",
+      "fields": { "text": { "type": "text" } }
+    },
+    "u_name": {
+      "type": "keyword",
+      "fields": { "text": { "type": "text" } }
+    },
+    "room_name": { "type": "keyword" },
+    "room_type": { "type": "keyword" },
+    "room_topic": { "type": "text", "analyzer": "$lang" },
+    "room_description": { "type": "text", "analyzer": "$lang" },
+    "ts": { "type": "date" },
+    "edited_at": { "type": "date" },
+    "msg": {
+      "type": "text",
+      "analyzer": "$lang",
+      "search_analyzer": "$lang",
+      "fields": {
+        "exact": { "type": "text", "analyzer": "$lang_exact", "search_analyzer": "$lang_exact" },
+        "prefix": { "type": "text", "analyzer": "$lang_prefix", "search_analyzer": "$lang_exact" }
+      }
+    },
+    "code_tokens": { "type": "text", "analyzer": "code_token", "search_analyzer": "code_token" },
+    "file_code_tokens": { "type": "text", "analyzer": "code_token", "search_analyzer": "code_token" },
+    "file_type": { "type": "keyword" },
+    "file_id": { "type": "keyword" },
+    "att_text": { "type": "text", "analyzer": "$lang" },
+    "file_text": {
+      "type": "text",
+      "analyzer": "$lang",
+      "fields": { "prefix": { "type": "text", "analyzer": "$lang_prefix", "search_analyzer": "$lang_exact" } }
+    },
+    "file_text_preview": { "type": "text", "analyzer": "$lang" },
+    "file_names": { "type": "text", "analyzer": "$lang" },
+    "mention_usernames": { "type": "keyword" },
+    "mention_ids": { "type": "keyword" },
+    "has_file": { "type": "boolean" },
+    "has_link": { "type": "boolean" },
+    "is_thread_reply": { "type": "boolean" },
+    "pinned": { "type": "boolean" }
+  }
+}

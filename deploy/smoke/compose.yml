@@ -1,0 +1,315 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Fresh test for K-011: a complete small installation from scratch, built with
+# the instructions from docs/install.md. It is here to keep the setup traceable
+# and repeatable — not as a template for operation (for that:
+# deploy/compose.example.yml).
+#
+# What distinguishes it from the operations template:
+#   * Rocket.Chat and MongoDB are included: the search service needs both, and
+#     the instructions assume an existing installation.
+#   * MongoDB runs with authentication (--auth and keyFile), because the reading
+#     user of the search service cannot be verified otherwise.
+#   * OpenSearch with a 512 MB heap and mem_limit, so the stack comes up on a
+#     machine with little free memory (mem_limit 2 GB: a limit the size of the
+#     heap is killed by the cgroup OOM killer, measured).
+#   * its own ports (13000, 18080), so that neither the test system (3000, 8181,
+#     18180) nor the live demo (8190, 18190) is touched.
+#
+# All passwords come from the environment (deploy/smoke/run.sh creates them
+# once and stores them under .yesmem/tmp); none is in the repository.
+#
+# Called through deploy/smoke/run.sh; the project is named mrs-smoke, all
+# containers begin with mrs-smoke-.
+
+name: mrs-smoke
+
+services:
+  # Creates the key for the replica set's internal authentication. Runs once and
+  # ends; without it MongoDB refuses to start with authentication enabled
+  # ("security.keyFile is required when authorization is enabled").
+  mongo-keyfile:
+    image: mongo:8.0.38
+    container_name: mrs-smoke-mongo-keyfile
+    user: "0:0"
+    entrypoint:
+      - sh
+      - -c
+      - >
+        if [ ! -s /key/keyfile ]; then
+          head -c 512 /dev/urandom | base64 > /key/keyfile;
+        fi;
+        chown 999:999 /key/keyfile;
+        chmod 400 /key/keyfile;
+        ls -l /key/keyfile
+    volumes:
+      - mrs-smoke-mongo-key:/key
+    restart: "no"
+
+  mongo:
+    image: mongo:8.0.38
+    container_name: mrs-smoke-mongo
+    depends_on:
+      mongo-keyfile:
+        condition: service_completed_successfully
+    command:
+      - --replSet
+      - rs0
+      - --bind_ip_all
+      - --auth
+      - --keyFile
+      - /key/keyfile
+    volumes:
+      - mrs-smoke-mongo-data:/data/db
+      - mrs-smoke-mongo-key:/key
+    ulimits:
+      nofile:
+        soft: 64000
+        hard: 64000
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand({ ping: 1 }).ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    mem_limit: 1g
+    restart: unless-stopped
+
+  opensearch:
+    image: opensearchproject/opensearch:3.10.1
+    container_name: mrs-smoke-opensearch
+    command: ["opensearch", "-Eplugins.security.ssl.http.enabled=false"]
+    environment:
+      - cluster.name=mrs-smoke
+      - node.name=mrs-smoke-opensearch
+      - discovery.type=single-node
+      - bootstrap.memory_lock=true
+      - OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m
+      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${MRS_OS_PASS:?MRS_OS_PASS missing (deploy/smoke/run.sh sets it)}
+      - cluster.routing.allocation.disk.threshold_enabled=false
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - mrs-smoke-opensearch-data:/usr/share/opensearch/data
+      - ${MRS_RESOURCES_DIR:-../../opensearch/resources}/de:/usr/share/opensearch/config/analysis:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf -u admin:$$OPENSEARCH_INITIAL_ADMIN_PASSWORD http://localhost:9200/_cluster/health > /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 40
+      start_period: 150s
+    mem_limit: 2g
+    restart: unless-stopped
+
+  rocketchat:
+    image: registry.rocket.chat/rocketchat/rocket.chat:8.9.0
+    container_name: mrs-smoke-rocketchat
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      - MONGO_URL=mongodb://mrs-admin:${MRS_MONGO_ADMIN_PASS:?}@mongo:27017/rocketchat?replicaSet=rs0&authSource=admin
+      - ROOT_URL=http://127.0.0.1:13000
+      - PORT=3000
+      - DEPLOY_METHOD=docker
+      - OVERWRITE_SETTING_Show_Setup_Wizard=completed
+      # Setup account; the instructions create it through these variables.
+      - ADMIN_USERNAME=mrs-admin
+      - ADMIN_PASS=${MRS_RC_ADMIN_PASS:?}
+      - ADMIN_EMAIL=mrs-admin@mrs.invalid
+      # Without this switch an account with a confirmed address lands in the
+      # two-factor lock (docs/compatibility.md).
+      - OVERWRITE_SETTING_Accounts_TwoFactorAuthentication_By_Email_Auto_Opt_In=false
+      # Heap below mem_limit, so Node cleans up itself instead of dying.
+      - NODE_OPTIONS=--max-old-space-size=768
+    ports:
+      - 127.0.0.1:13000:3000
+    mem_limit: 1600m
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/info').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 120s
+    restart: unless-stopped
+
+  rc-search:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: myrocketsearch:local
+    container_name: mrs-smoke-search
+    depends_on:
+      opensearch:
+        condition: service_healthy
+      rocketchat:
+        condition: service_healthy
+      # K-037: set up first, then search. The service starts only after the
+      # one-off run has set the three settings.
+      rc-search-setup:
+        condition: service_completed_successfully
+    environment:
+      - RCSEARCH_MONGO_URL=mongodb://mrs_search:${MRS_READER_PASS:?}@mongo:27017/rocketchat?replicaSet=rs0&authSource=rocketchat
+      - RCSEARCH_MONGO_DB=rocketchat
+      - RCSEARCH_OPENSEARCH_URL=http://opensearch:9200
+      - RCSEARCH_OPENSEARCH_USER=admin
+      - RCSEARCH_OPENSEARCH_PASSWORD=${MRS_OS_PASS:?}
+      - RCSEARCH_RC_INTERNAL_URL=http://rocketchat:3000
+      - RCSEARCH_SECRET_KEY=${MRS_SEARCH_SECRET:?}
+      - RCSEARCH_BASE_PATH=/rc-search
+      - RCSEARCH_PORT=8080
+      # Not yet effective: this version always listens on all interfaces
+      # (K-016/L1 introduces the setting).
+      - RCSEARCH_HOST=0.0.0.0
+      # The service binds to all interfaces; the port mapping on 127.0.0.1
+      # shields it. That also names the proxy to the self-check, otherwise it
+      # reports the bind address as unexplained, and rightly so.
+      - RCSEARCH_TRUST_PROXY=loopback
+      - RCSEARCH_ROLES=api
+      - RCSEARCH_ADMIN_ROLES=admin
+      - RCSEARCH_UI_DISPLAY_MODE=home
+      # Keep the smoke installation German like the development and e2e
+      # installations (K-107). The smoke run itself does not check the interface
+      # language; this pin only keeps the installation state consistent.
+      - RCSEARCH_UI_LANGUAGE=de
+      # The fresh test builds the index with the German chain (K-096), the
+      # language the development and test installations run with.
+      - RCSEARCH_INDEX_LANGUAGE=de
+      - RCSEARCH_LOG_LEVEL=info
+      # Self-check (K-037): admin access for the three checks against
+      # Rocket.Chat, and the loader address as the browser sees it — the
+      # comparison with Rocket.Chat's Site_Url comes from that.
+      - RCSEARCH_SETUP_URL=http://rocketchat:3000
+      - RCSEARCH_SETUP_ADMIN=mrs-admin
+      - RCSEARCH_SETUP_PASSWORD=${MRS_RC_ADMIN_PASS:?}
+      - RCSEARCH_LOADER_URL=http://127.0.0.1:18080/rc-search/static/loader.js
+    volumes:
+      - mrs-smoke-search-data:/data
+      - ${MRS_RESOURCES_DIR:-../../opensearch/resources}/de:/app/opensearch/resources/de:ro
+    ports:
+      - 127.0.0.1:18080:8080
+    mem_limit: 512m
+    restart: unless-stopped
+
+  # One-off setup (K-037): sets loader script, anchor and visibility in
+  # Rocket.Chat and saves the previous values in /data/setup-backup.json. Ends
+  # after the run; rc-search waits for the completion (depends_on above).
+  # Way back: docker compose -p mrs-smoke -f deploy/smoke/compose.yml run --rm rc-search-setup setup --restore
+  rc-search-setup:
+    image: myrocketsearch:local
+    container_name: mrs-smoke-search-setup
+    depends_on:
+      rocketchat:
+        condition: service_healthy
+    environment:
+      - RCSEARCH_SETUP_URL=http://rocketchat:3000
+      - RCSEARCH_SETUP_ADMIN=mrs-admin
+      - RCSEARCH_SETUP_PASSWORD=${MRS_RC_ADMIN_PASS:?}
+      - RCSEARCH_BASE_PATH=/rc-search
+      - RCSEARCH_DATA_DIR=/data
+      # The run reads the settings store; if a secret lies there, it aborts
+      # without a key and the search service never starts (finding of the
+      # security review, 03.12.2026).
+      - RCSEARCH_SECRET_KEY=${MRS_SEARCH_SECRET:?}
+    volumes:
+      - mrs-smoke-search-data:/data
+    command: ["setup"]
+    # A one-off run: the image's health check expects a running HTTP service and
+    # would always fail here.
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  # Holds the change stream and builds the first index itself (K-100). For that
+  # it waits for the analyzer's word list: the fresh test runs with the German
+  # profile, and creating the index fails without it.
+  rc-search-indexer:
+    image: myrocketsearch:local
+    container_name: mrs-smoke-search-indexer
+    depends_on:
+      rc-search:
+        condition: service_started
+      analyzer-resources:
+        condition: service_completed_successfully
+    environment:
+      - RCSEARCH_MONGO_URL=mongodb://mrs_search:${MRS_READER_PASS:?}@mongo:27017/rocketchat?replicaSet=rs0&authSource=rocketchat
+      - RCSEARCH_MONGO_DB=rocketchat
+      - RCSEARCH_OPENSEARCH_URL=http://opensearch:9200
+      - RCSEARCH_OPENSEARCH_USER=admin
+      - RCSEARCH_OPENSEARCH_PASSWORD=${MRS_OS_PASS:?}
+      - RCSEARCH_SECRET_KEY=${MRS_SEARCH_SECRET:?}
+      - RCSEARCH_ROLES=indexer
+      # The smoke index is German (K-096).
+      - RCSEARCH_INDEX_LANGUAGE=de
+      - RCSEARCH_LOG_LEVEL=info
+    volumes:
+      - mrs-smoke-search-data:/data
+      # The indexer builds the first index (K-100) and needs the German
+      # analyzer's word list for it.
+      - ${MRS_RESOURCES_DIR:-../../opensearch/resources}/de:/app/opensearch/resources/de:ro
+    command: ["stream"]
+    # The indexer runs no HTTP service; the image's health check would always
+    # fail here.
+    healthcheck:
+      disable: true
+    mem_limit: 256m
+    restart: unless-stopped
+
+  # The analyzer's word list (K-100: no profile). The check run decides whether
+  # the packages have to be fetched; a second start does nothing. The file is
+  # not versioned (origin and licenses: NOTICE).
+  analyzer-resources:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: myrocketsearch:local
+    container_name: mrs-smoke-analyzer-resources
+    user: "0:0"
+    environment:
+      - RCSEARCH_INDEX_LANGUAGE=de
+    entrypoint:
+      - sh
+      - -c
+      - |
+        node scripts/fetch-analyzer-resources.mjs --if-needed
+        status=$$?
+        if [ "$$status" -eq 0 ]; then exit 0; fi
+        if [ "$$status" -ne 11 ]; then exit "$$status"; fi
+        apt-get update &&
+          apt-get install -y --no-install-recommends hyphen-de hunspell-de-de-frami &&
+          node scripts/fetch-analyzer-resources.mjs &&
+          # Only the generated directory: the mount target comes from
+          # `MRS_RESOURCES_DIR` here and must not be chowned along as root.
+          chown -R 1000:1000 /app/opensearch/resources/de &&
+          ls -l /app/opensearch/resources/de
+    restart: "no"
+    volumes:
+      - ${MRS_RESOURCES_DIR:-../../opensearch/resources}:/app/opensearch/resources
+
+volumes:
+  mrs-smoke-mongo-data:
+    name: mrs-smoke-mongo-data
+  mrs-smoke-mongo-key:
+    name: mrs-smoke-mongo-key
+  mrs-smoke-opensearch-data:
+    name: mrs-smoke-opensearch-data
+  mrs-smoke-search-data:
+    name: mrs-smoke-search-data
+
+networks:
+  default:
+    name: mrs-smoke-default
+    # Fixed range: on this machine the default ranges Docker hands out are used
+    # up by other projects, so creating the network fails with "all predefined
+    # address pools have been fully subnetted".
+    ipam:
+      config:
+        - subnet: 10.99.98.0/24

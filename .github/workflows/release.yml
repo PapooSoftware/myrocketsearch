@@ -1,0 +1,245 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Release: builds the container image for a version tag and publishes it to
+# GitHub's registry (K-098). An install then pulls
+# ghcr.io/papoosoftware/myrocketsearch:<version> and needs no checkout.
+#
+# The order is the point: the tag must equal the version in package.json, and
+# the suite must be green before anything is pushed. A tag that fails either
+# leaves the registry untouched, and the operator keeps the previous image.
+#
+# Every action is pinned to a commit, not to a version tag. In a job that holds
+# `packages: write`, a re-pointed tag on an action would publish a forged image
+# under the project's name - the convention ci.yml uses (tags, contents: read
+# only) does not carry over to a job with publishing rights.
+#
+# The maintainer triggers this with the tag. Until the first real run, the file
+# is validated locally: `actionlint .github/workflows/release.yml`, plus a build
+# of both platforms against a local tag (see the board card K-098).
+#
+# Not repeated from ci.yml: the check of the configuration reference, the web
+# build and the compatibility probe. `npm run build:web` is covered by the image
+# build itself, which compiles `web/dist` from the same sources.
+# The analyzer suites skip themselves exactly as in CI: their word list is
+# third-party material and not part of the repository.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# Two tag pushes in parallel would race for the same three tags; the second
+# waits instead of overwriting what the first published.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Tag and version in package.json
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tags: ${{ steps.check.outputs.tags }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Only to read package.json; the tag decides the number, and the two must
+      # agree (K-097: one source, no second place to maintain).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24.23.0"
+
+      - name: Compare the tag with package.json and derive the image tags
+        id: check
+        env:
+          IMAGE: ghcr.io/papoosoftware/myrocketsearch
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match package.json (${version})"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          # A release carries X.Y.Z, X.Y and latest; a pre-release carries only
+          # its own number, because `latest` and `X.Y` must never point at a
+          # release candidate.
+          tags="${IMAGE}:${version}"
+          case "$version" in
+            *-*) : ;;
+            *)
+              tags="${tags}"$'\n'"${IMAGE}:${version%.*}"
+              tags="${tags}"$'\n'"${IMAGE}:latest"
+              ;;
+          esac
+          {
+            echo "tags<<RELEASE_TAGS"
+            echo "$tags"
+            echo "RELEASE_TAGS"
+          } >> "$GITHUB_OUTPUT"
+          echo "publishing:"
+          echo "$tags"
+
+  test:
+    name: Tests before the image
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24.23.0"
+          cache: npm
+
+      - name: Dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Types
+        run: npm run typecheck
+
+      - name: Types of the browser tests
+        # The browser tests are internal working material (`.gitattributes`:
+        # `own export-ignore`); in the published repository the directory does
+        # not exist and the check has nothing to look at.
+        if: hashFiles('own/e2e/tsconfig.json') != ''
+        run: npm run typecheck:e2e
+
+      - name: Vitest
+        run: npm test
+
+      - name: Invariants (node:test)
+        run: npm run test:native
+
+      - name: SPDX header in every source file
+        run: npm run check:spdx
+
+      - name: The compose example stays valid
+        # It is the file the operator fetches, so it is part of what a tag
+        # releases - not only of what a branch tests. Both layouts are checked:
+        # the one in the repository and the one in an installation directory,
+        # because the mounts resolve against the file's own directory.
+        env:
+          OPENSEARCH_INITIAL_ADMIN_PASSWORD: "Xy1!platzhalter"
+          RCSEARCH_MONGO_URL: "mongodb://mrs_search:platzhalter@mongo:27017/rocketchat?replicaSet=rs0&authSource=rocketchat"
+          RCSEARCH_RC_INTERNAL_URL: "http://rocketchat:3000"
+          RCSEARCH_SECRET_KEY: "platzhalter"
+          RCSEARCH_RC_NETWORK: "rc_internal"
+          # The installation's own identity (K-106), as above.
+          RCSEARCH_HOST_PORT: "8080"
+          RCSEARCH_OPENSEARCH_VOLUME: "mrs-release_opensearch-data"
+          RCSEARCH_SEARCH_VOLUME: "mrs-release_search-data"
+          RCSEARCH_SUBNET_DEFAULT: "10.99.0.0/24"
+          RCSEARCH_SUBNET_EXTRACT: "10.99.1.0/24"
+          RCSEARCH_SETUP_URL: "http://rocketchat:3000"
+          RCSEARCH_SETUP_ADMIN: "mrs-admin"
+          RCSEARCH_SETUP_PASSWORD: "Xy1!platzhalter"
+        run: |
+          set -euo pipefail
+          docker compose -f deploy/compose.example.yml config -q
+          install="$(mktemp -d)"
+          cp deploy/compose.example.yml "$install/compose.yml"
+          merged="$(cd "$install" && docker compose config)"
+          # The word list must resolve inside the installation directory - the
+          # first version pointed at ../opensearch and wrote next to it.
+          printf '%s\n' "$merged" | grep -F "source: $install/opensearch/resources/de" >/dev/null \
+            || { echo "::error::the word list does not resolve inside the installation directory"; exit 1; }
+
+  image:
+    name: Build and publish amd64 and arm64
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    # Publishing is not the same authority as pushing a branch: this job holds
+    # the registry credential. The environment is where required reviewers and
+    # a deployment rule are attached (repository setting, not this file); it is
+    # named here so the job cannot be run around them.
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job that carries `packages: write` must not leave the token in
+          # .git/config for every following step.
+          persist-credentials: false
+
+      # arm64 on an amd64 runner needs the emulator: the build compiles
+      # better-sqlite3 from source, it is not a copy of a finished artifact.
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ needs.version.outputs.tags }}
+          # `docker inspect` and the registry then name source, version and
+          # licence without a lookup in this repository (K-098).
+          labels: |
+            org.opencontainers.image.title=MyRocketSearch
+            org.opencontainers.image.description=Extended message search with filters and optional agent search for Rocket.Chat
+            org.opencontainers.image.url=https://github.com/PapooSoftware/myrocketsearch
+            org.opencontainers.image.source=https://github.com/PapooSoftware/myrocketsearch
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+          # The attestations make the pulled artifact checkable instead of
+          # trusted: the operator can see how and from which commit it was built.
+          sbom: true
+          provenance: mode=max
+          # `scope` keeps the cache of a release apart from any other workflow
+          # that writes the same cache type.
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,mode=max,scope=release
+
+      - name: The published image starts, and carries this version
+        # Building is not the same as running: an image without a runtime
+        # dependency builds fine and dies on the first request. The push has
+        # happened at this point, so this step cannot prevent the tag - it turns
+        # a dead release into a red run instead of an operator's bug report.
+        # CI already performs the same start check for amd64 on every push
+        # (.github/workflows/ci.yml); arm64 is built here but not started.
+        env:
+          IMAGE: ghcr.io/papoosoftware/myrocketsearch:${{ needs.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 12); do
+            docker pull "$IMAGE" >/dev/null 2>&1 && break
+            sleep 5
+          done
+          label="$(docker image inspect "$IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')"
+          user="$(docker image inspect "$IMAGE" --format '{{.Config.User}}')"
+          if [ "$label" != "$VERSION" ]; then echo "::error::label says ${label}, tag says ${VERSION}"; exit 1; fi
+          if [ "$user" != "node" ]; then echo "::error::image runs as '${user}', not as the non-root user 'node'"; exit 1; fi
+          # Same window as CI: the service needs about 90 s until it listens.
+          docker run -d --name mrs-release -p 127.0.0.1:18081:8080 -e RCSEARCH_PORT=8080 "$IMAGE"
+          for i in $(seq 1 90); do
+            code=$(curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/rc-search/healthz || true)
+            if [ "$code" = "503" ] || [ "$code" = "200" ]; then echo "healthz answers ${code}"; exit 0; fi
+            sleep 2
+          done
+          echo "::error::healthz did not answer"
+          docker logs mrs-release || true
+          exit 1
+
+      - name: Cleanup
+        if: always()
+        run: docker rm -f mrs-release || true

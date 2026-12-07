@@ -1,0 +1,50 @@
+# Provisional question set for the relevance measurement (task 0.1 in the plan).
+# lang-de-fixture
+#
+# WARNING — provisional: the team's 50 real search queries are not yet
+# available. Until then the ground truth for a query is the set of hits of the
+# substring search (RegExp) on the same corpus; that is a lower bound,
+# because the German analyzer additionally finds word forms and compounds that the
+# substring does not know. These additional hits are unverified, not
+# wrong. As soon as real queries with a known target are available,
+# expected_ids is filled and "provisional" is set to false.
+#
+# Format per entry:
+#   id            stable identifier, appears in the measurement report
+#   query         search text as a person would type it
+#   expected_ids  known relevant message IDs; empty = provisional
+#   filters       optional filters (rooms, authors, after, before)
+version: 1
+provisional: true
+
+queries:
+  - id: q01
+    query: Kontrolle
+  - id: q02
+    query: Kampagne
+  - id: q03
+    query: Rechnung
+  - id: q04
+    query: Kunde
+  - id: q05
+    query: Vertrag
+  - id: q06
+    query: Cookie
+  - id: q07
+    query: Kündigung
+  - id: q08
+    query: Server
+  - id: q09
+    query: Passwort
+  - id: q10
+    query: Einsatz
+  # From here on, cases that challenge the analyzer: ASCII substitute spelling,
+  # inflection, compound and a word sequence.
+  - id: q11
+    query: Kuendigung
+  - id: q12
+    query: Rechnungen
+  - id: q13
+    query: Kampagnenkontrolle
+  - id: q14
+    query: "Rechnung Vertrag"

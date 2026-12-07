@@ -1,0 +1,73 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "analysis": {
+      "filter": {
+        "de_normalization": {
+          "type": "german_normalization"
+        },
+        "de_decompounder": {
+          "type": "dictionary_decompounder",
+          "word_list_path": "analysis/de_DE.words",
+          "min_subword_size": 8,
+          "max_subword_size": 24,
+          "min_word_size": 8,
+          "only_longest_match": false
+        },
+        "de_light_stem": {
+          "type": "stemmer",
+          "language": "light_german"
+        },
+        "de_prefix_edge": {
+          "type": "edge_ngram",
+          "min_gram": 3,
+          "max_gram": 20
+        }
+      },
+      "analyzer": {
+        "de": {
+          "type": "custom",
+          "tokenizer": "standard",
+          "filter": [
+            "lowercase",
+            "de_decompounder",
+            "de_normalization",
+            "de_light_stem"
+          ]
+        },
+        "de_compound": {
+          "type": "custom",
+          "tokenizer": "standard",
+          "filter": [
+            "lowercase",
+            "de_decompounder",
+            "de_normalization"
+          ]
+        },
+        "de_exact": {
+          "type": "custom",
+          "tokenizer": "standard",
+          "filter": [
+            "lowercase"
+          ]
+        },
+        "de_prefix": {
+          "type": "custom",
+          "tokenizer": "standard",
+          "filter": [
+            "lowercase",
+            "de_prefix_edge"
+          ]
+        },
+        "code_token": {
+          "type": "custom",
+          "tokenizer": "whitespace",
+          "filter": [
+            "lowercase"
+          ]
+        }
+      }
+    }
+  }
+}

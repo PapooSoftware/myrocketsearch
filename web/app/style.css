@@ -1,0 +1,2742 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* The styles of the agent view stand in agent/agent.css (card K-008). */
+@import "./agent/agent.css";
+
+/* ------------------------------------------------------------- Base values */
+
+:root {
+  --rcs-fg: #1f2329;
+  --rcs-muted: #6c727a;
+  --rcs-hint: #9ea2a8;
+  --rcs-bg: #f7f8fa;
+  --rcs-panel: #ffffff;
+  --rcs-panel-2: #f2f3f5;
+  --rcs-border: #e4e7ea;
+  --rcs-border-strong: #cbced1;
+  --rcs-accent: #156ff5;
+  --rcs-accent-fg: #ffffff;
+  --rcs-mark: #d3d8df;
+  --rcs-mark-fg: #1f2329;
+  --rcs-error: #b3261e;
+  --rcs-warn: #8a5a00;
+  --rcs-radius: 6px;
+  --rcs-radius-lg: 10px;
+  color-scheme: light dark;
+}
+
+/* Without a theme from the client (standalone mode) the system setting applies. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --rcs-fg: #e4e7ea;
+    --rcs-muted: #9ea2a8;
+    --rcs-hint: #6c727a;
+    --rcs-bg: #1f2329;
+    --rcs-panel: #262931;
+    --rcs-panel-2: #2f343d;
+    --rcs-border: #333842;
+    --rcs-border-strong: #757b84;
+    --rcs-accent: #8ab7ff;
+    --rcs-accent-fg: #08111c;
+    --rcs-mark: #404650;
+    --rcs-mark-fg: #e6e8eb;
+    --rcs-error: #ff8a80;
+    --rcs-warn: #ffbf66;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--rcs-bg);
+  color: var(--rcs-fg);
+  font: 14px/1.45 var(--rcs-font, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif);
+  -webkit-font-smoothing: antialiased;
+}
+
+#app {
+  min-height: 100vh;
+}
+
+.rcs-shell {
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 0 28px 32px;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--rcs-accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--rcs-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::placeholder {
+  color: var(--rcs-hint);
+}
+
+.rcs-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+kbd {
+  font: 500 11px/1 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  padding: 3px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--rcs-border-strong);
+  border-bottom-width: 2px;
+  color: var(--rcs-muted);
+  background: var(--rcs-panel);
+}
+
+/* ------------------------------------------------------------------- Head */
+
+.rcs-head {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  margin: 0 -28px;
+  padding: 12px 28px 0;
+  background: color-mix(in srgb, var(--rcs-bg) 92%, transparent);
+  backdrop-filter: saturate(1.4) blur(8px);
+}
+
+.rcs-titlerow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+}
+
+.rcs-back {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--rcs-radius);
+  border: 1px solid var(--rcs-border);
+  background: var(--rcs-panel);
+  color: var(--rcs-muted);
+  cursor: pointer;
+}
+
+.rcs-back:hover {
+  color: var(--rcs-fg);
+  border-color: var(--rcs-border-strong);
+}
+
+.rcs-back svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Carries the page heading (h1), therefore without the browser's defaults. */
+.rcs-eyebrow {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--rcs-muted);
+}
+
+.rcs-title {
+  font-size: 20px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.rcs-actions {
+  margin-inline-start: auto;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.rcs-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--rcs-border);
+  background: var(--rcs-panel);
+  color: var(--rcs-fg);
+  border-radius: var(--rcs-radius);
+  padding: 7px 12px;
+  cursor: pointer;
+  font-weight: 500;
+  font-size: 13px;
+}
+
+.rcs-button:hover {
+  border-color: var(--rcs-border-strong);
+}
+
+.rcs-button--primary {
+  background: var(--rcs-accent);
+  color: var(--rcs-accent-fg);
+  border-color: transparent;
+}
+
+.rcs-button--primary:hover {
+  background: color-mix(in srgb, var(--rcs-accent) 86%, black);
+}
+
+.rcs-button--ghost {
+  border-color: transparent;
+  background: none;
+  color: var(--rcs-muted);
+}
+
+.rcs-button--ghost:hover {
+  background: var(--rcs-panel-2);
+  color: var(--rcs-fg);
+}
+
+.rcs-button[disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.rcs-button svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* --------------------------------------------------------------- Search row */
+
+.rcs-searchform {
+  margin-top: 12px;
+  position: relative;
+}
+
+.rcs-qbox {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 7px 0 16px;
+  background: var(--rcs-panel);
+  border: 1px solid var(--rcs-border-strong);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px rgba(15, 23, 42, 0.06);
+}
+
+.rcs-qbox:hover {
+  border-color: var(--rcs-muted);
+}
+
+/* The focus lies on the border, not in a blue glow (K-033): a neutral,
+   strong outline instead of the 4-px ring. The resting box shadow stays
+   (it is neutral, no glow). Against surface and ground the border stays
+   above 3:1, so the focus remains recognisable. */
+.rcs-qbox:focus-within {
+  border-color: var(--rcs-fg);
+}
+
+.rcs-qicon {
+  width: 20px;
+  height: 20px;
+  color: var(--rcs-accent);
+  flex: none;
+}
+
+.rcs-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--rcs-fg);
+  padding: 6px 0;
+}
+
+/* The field turns the default ring off, because the box itself shows the
+   focus (.rcs-qbox:focus-within). For fields without a box of their own (date
+   fields, admin) the ring has to come back. */
+.rcs-input:focus-visible {
+  outline: 2px solid var(--rcs-accent);
+  outline-offset: 2px;
+}
+
+.rcs-qclear {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--rcs-panel-2);
+  color: var(--rcs-muted);
+  flex: none;
+  cursor: pointer;
+}
+
+/* The browser brings a clear cross of its own for type="search"; the
+   search row has its own button, otherwise two crosses stand side by side. */
+.rcs-input::-webkit-search-cancel-button,
+.rcs-input::-webkit-search-decoration {
+  display: none;
+}
+
+.rcs-qclear:hover {
+  background: var(--rcs-border);
+  color: var(--rcs-fg);
+}
+
+.rcs-qclear svg {
+  width: 13px;
+  height: 13px;
+}
+
+.rcs-qkey {
+  flex: none;
+}
+
+.rcs-qask {
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 8px;
+  gap: 7px;
+  border-color: color-mix(in srgb, var(--rcs-accent) 35%, var(--rcs-border));
+  color: var(--rcs-accent);
+  background: color-mix(in srgb, var(--rcs-accent) 10%, var(--rcs-panel));
+  font-weight: 600;
+}
+
+.rcs-qgo {
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+/* --------------------------------------------------------- Suggestion menu */
+
+.rcs-qpop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  margin-top: 6px;
+  z-index: 30;
+  background: var(--rcs-panel);
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius-lg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(15, 23, 42, 0.16);
+  overflow: hidden;
+}
+
+.rcs-popsec {
+  padding: 6px;
+}
+
+.rcs-popsec + .rcs-popsec {
+  border-top: 1px solid var(--rcs-border);
+}
+
+.rcs-poph {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--rcs-hint);
+  padding: 6px 8px 4px;
+}
+
+.rcs-suggestions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rcs-suggestion {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: var(--rcs-radius);
+  cursor: pointer;
+  text-align: start;
+}
+
+.rcs-suggestion svg {
+  width: 15px;
+  height: 15px;
+  color: var(--rcs-muted);
+  flex: none;
+}
+
+.rcs-suggestion:hover,
+.rcs-suggestion[aria-selected="true"] {
+  background: color-mix(in srgb, var(--rcs-accent) 10%, var(--rcs-panel));
+}
+
+.rcs-suggestion-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rcs-suggestion-count {
+  color: var(--rcs-hint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rcs-suggestion-sub {
+  color: var(--rcs-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.rcs-askrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: var(--rcs-radius);
+  color: var(--rcs-muted);
+}
+
+.rcs-askrow svg {
+  width: 15px;
+  height: 15px;
+  color: var(--rcs-accent);
+}
+
+.rcs-askrow kbd {
+  margin-inline-start: auto;
+}
+
+.rcs-syntax {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 8px 8px;
+}
+
+.rcs-syntax button {
+  border: 1px dashed var(--rcs-border-strong);
+  background: none;
+  border-radius: 4px;
+  padding: 3px 8px;
+  font: 500 12px/1.3 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  color: var(--rcs-fg);
+  cursor: pointer;
+}
+
+.rcs-syntax button span {
+  color: var(--rcs-hint);
+  font-family: inherit;
+  margin-inline-start: 4px;
+}
+
+.rcs-syntax button:hover {
+  border-style: solid;
+  border-color: var(--rcs-accent);
+  color: var(--rcs-accent);
+}
+
+.rcs-popfoot {
+  display: flex;
+  gap: 14px;
+  padding: 8px 14px;
+  background: var(--rcs-panel-2);
+  color: var(--rcs-muted);
+  font-size: 12px;
+}
+
+.rcs-fpop-hint {
+  padding: 6px 8px 10px;
+  color: var(--rcs-hint);
+  font-size: 12px;
+  margin: 0;
+}
+
+/* -------------------------------------------------------------- Filter row */
+
+.rcs-filters {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--rcs-border);
+}
+
+.rcs-chiprow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.rcs-field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  order: var(--rcs-order, 0);
+}
+
+.rcs-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--rcs-border-strong);
+  background: var(--rcs-panel);
+  color: var(--rcs-fg);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.rcs-chip:hover {
+  border-color: var(--rcs-muted);
+}
+
+.rcs-chip svg {
+  width: 14px;
+  height: 14px;
+  color: var(--rcs-muted);
+}
+
+.rcs-chip--on {
+  background: color-mix(in srgb, var(--rcs-accent) 10%, var(--rcs-panel));
+  border-color: transparent;
+  color: var(--rcs-accent);
+  padding-inline-end: 4px;
+}
+
+.rcs-chip--on svg {
+  color: var(--rcs-accent);
+}
+
+.rcs-chip--open {
+  border-color: var(--rcs-fg);
+}
+
+.rcs-chip-key {
+  color: var(--rcs-muted);
+  font-weight: 400;
+}
+
+.rcs-chip--on .rcs-chip-key {
+  color: color-mix(in srgb, var(--rcs-accent) 70%, var(--rcs-fg));
+}
+
+/* Marker of free input on the person chip (K-018): the value was
+   typed, not chosen from the suggestion list. */
+.rcs-chip-tag {
+  margin-inline-start: 6px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--rcs-accent) 45%, transparent);
+  border-radius: 999px;
+  color: var(--rcs-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.rcs-chip-caret {
+  width: 12px;
+  height: 12px;
+}
+
+.rcs-chip-x {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  margin-inline-start: 2px;
+}
+
+.rcs-chip-x:hover {
+  background: color-mix(in srgb, var(--rcs-accent) 14%, transparent);
+}
+
+.rcs-chip-x svg {
+  width: 12px;
+  height: 12px;
+}
+
+.rcs-chip--label {
+  cursor: pointer;
+}
+
+.rcs-chip--label input {
+  accent-color: var(--rcs-accent);
+  margin: 0;
+}
+
+.rcs-reset {
+  border: 0;
+  background: none;
+  color: var(--rcs-accent);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.rcs-reset:hover {
+  text-decoration: underline;
+}
+
+.rcs-sort {
+  flex: none;
+  align-self: flex-start;
+}
+
+.rcs-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--rcs-radius);
+  background: var(--rcs-panel-2);
+  border: 1px solid var(--rcs-border);
+}
+
+.rcs-seg button {
+  border: 0;
+  background: none;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  color: var(--rcs-muted);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.rcs-seg button[aria-pressed="true"] {
+  background: var(--rcs-panel);
+  color: var(--rcs-fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+}
+
+/* ------------------------------------------------------ Popover at the filter */
+
+.rcs-fpop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  width: 300px;
+  background: var(--rcs-panel);
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius-lg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(15, 23, 42, 0.16);
+  color: var(--rcs-fg);
+  font-weight: 400;
+  cursor: default;
+  padding: 8px;
+}
+
+.rcs-fpop--time {
+  width: 280px;
+}
+
+/* Field in the filter popover: the same neutral outline as the focus of the
+   search row (K-033), no blue glow. */
+.rcs-fpop-in {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--rcs-radius);
+  border: 1px solid var(--rcs-muted);
+}
+
+.rcs-fpop-in .rcs-input {
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.rcs-fpop-in svg {
+  width: 15px;
+  height: 15px;
+  color: var(--rcs-muted);
+  flex: none;
+}
+
+.rcs-fpop .rcs-suggestions {
+  margin-top: 6px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.rcs-fpop .rcs-suggestion {
+  padding: 6px 8px;
+}
+
+/* Status line while the list loads more (K-065): no entry of the selection. */
+.rcs-more {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  color: var(--rcs-hint);
+  font-size: 12px;
+}
+
+.rcs-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 6px 8px;
+}
+
+.rcs-preset {
+  border: 1px solid var(--rcs-border);
+  background: var(--rcs-panel-2);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rcs-preset--on {
+  background: var(--rcs-accent);
+  border-color: transparent;
+  color: var(--rcs-accent-fg);
+}
+
+.rcs-dates {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 8px;
+  align-items: center;
+  padding: 2px 6px 8px;
+  font-size: 12px;
+  color: var(--rcs-muted);
+}
+
+.rcs-dates .rcs-input {
+  font-size: 13px;
+  font-weight: 400;
+  padding: 5px 8px;
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius);
+  background: var(--rcs-bg);
+}
+
+.rcs-options {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rcs-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  background: none;
+  border-radius: var(--rcs-radius);
+  padding: 7px 8px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.rcs-option:hover {
+  background: var(--rcs-panel-2);
+}
+
+.rcs-option--on {
+  color: var(--rcs-accent);
+  font-weight: 600;
+}
+
+.rcs-option svg {
+  width: 13px;
+  height: 13px;
+  margin-inline-start: auto;
+}
+
+/* ------------------------------------------------------------ Result list */
+
+.rcs-body {
+  display: grid;
+  /* The column stands before the result list in the tree, so that the key order
+     follows the visible one in the narrow form; its place on the right comes
+     from the grid, not from the order. */
+  grid-template-columns: minmax(0, 1fr) 280px;
+  grid-template-areas: "main facets";
+  gap: 28px;
+  align-items: start;
+  padding-top: 8px;
+}
+
+.rcs-body > main {
+  grid-area: main;
+}
+
+.rcs-resmeta {
+  padding: 6px 0 0;
+  font-size: 13px;
+  color: var(--rcs-muted);
+}
+
+.rcs-meta {
+  font-size: 13px;
+  color: var(--rcs-muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0;
+}
+
+.rcs-meta strong {
+  color: var(--rcs-fg);
+  font-weight: 600;
+}
+
+/* Withdrawn side note on a component (for instance the identifier in the
+   provider profile). Until K-012 the class existed only as a colour variable; the
+   element therefore stood in the full text colour. */
+.rcs-muted {
+  color: var(--rcs-muted);
+}
+
+/* During a search the result list steps back. The fading hangs on
+ * the list, not on `main`: the opacity of an ancestor is group opacity,
+ * a child cannot lift it — otherwise the agent view would lie in the
+ * veil too. The room rows belong to it: they come from the same answer and
+ * would otherwise be the only fully opaque surface during the new search. */
+main[data-rcs-status="loading"] .rcs-results,
+main[data-rcs-status="loading"] .rcs-roomhits {
+  opacity: 0.75;
+}
+
+.rcs-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rcs-day {
+  position: sticky;
+  top: var(--rcs-headh, 190px);
+  z-index: 2;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rcs-muted);
+  padding: 14px 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--rcs-bg);
+}
+
+.rcs-day::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--rcs-border);
+}
+
+.rcs-hit {
+  position: relative;
+  display: grid;
+  grid-template-columns: 36px 1fr;
+  gap: 12px;
+  padding: 12px 14px;
+  margin: 0 -14px;
+  border-radius: var(--rcs-radius-lg);
+  border: 1px solid transparent;
+}
+
+.rcs-hit:hover,
+.rcs-hit:focus-within {
+  background: var(--rcs-panel);
+  border-color: var(--rcs-border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.rcs-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--rcs-radius);
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.rcs-hitbody {
+  min-width: 0;
+}
+
+.rcs-hmeta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.rcs-who {
+  font-weight: 600;
+  color: var(--rcs-fg);
+}
+
+.rcs-roomlink {
+  color: var(--rcs-muted);
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  text-decoration: none;
+}
+
+.rcs-roomlink:hover {
+  color: var(--rcs-accent);
+}
+
+.rcs-roomlink svg {
+  width: 13px;
+  height: 13px;
+}
+
+.rcs-hmeta time {
+  color: var(--rcs-hint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rcs-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--rcs-panel-2);
+  color: var(--rcs-muted);
+}
+
+.rcs-tag svg {
+  width: 11px;
+  height: 11px;
+}
+
+.rcs-snippet {
+  margin: 4px 0 0;
+  color: var(--rcs-fg);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* Highlighting of the search terms (K-033): neutral grey without a yellow cast,
+   without a shadow. One step darker than the card's example (#e6e8eb barely
+   stands out against the hit with 1.23:1 — the old yellow owed its
+   visibility to the hue, not to the lightness); that way it stays a surface
+   (1.43:1 against white, 1.53:1 in the dark) at 11.0:1 respectively 7.7:1
+   for the text. */
+.rcs-snippet mark {
+  background: var(--rcs-mark);
+  color: var(--rcs-mark-fg);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+/* File name as a heading above the excerpt from the file content (K-043). */
+.rcs-filetitle {
+  margin: 6px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--rcs-fg);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.rcs-filetitle svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+/* Image preview of an attachment (K-090): fixed height, width by the
+   aspect ratio. The height is fixed before the load, so that the list
+   does not jump while loading; it does not grow beyond the column width,
+   and `object-fit: cover` then crops instead of distorting. */
+.rcs-thumb {
+  display: block;
+  margin-top: 8px;
+  height: 120px;
+  width: auto;
+  max-width: 100%;
+  object-fit: cover;
+  border-radius: var(--rcs-radius);
+  border: 1px solid var(--rcs-border);
+  background: var(--rcs-panel);
+}
+
+.rcs-file {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px 8px 8px;
+  border-radius: var(--rcs-radius);
+  border: 1px solid var(--rcs-border);
+  background: var(--rcs-panel);
+  font-size: 13px;
+}
+
+.rcs-fileicon {
+  width: 30px;
+  height: 30px;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--rcs-error) 12%, transparent);
+  color: var(--rcs-error);
+  font: 700 10px/1 inherit;
+}
+
+.rcs-filename {
+  overflow-wrap: anywhere;
+}
+
+.rcs-hitactions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.rcs-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--rcs-accent);
+  background: none;
+  border: none;
+  font: inherit;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  text-decoration: none;
+}
+
+.rcs-link:hover {
+  text-decoration: underline;
+}
+
+.rcs-link svg {
+  width: 14px;
+  height: 14px;
+}
+
+.rcs-link--primary {
+  font-weight: 600;
+}
+
+.rcs-iconlink {
+  color: var(--rcs-muted);
+}
+
+.rcs-more {
+  display: flex;
+  justify-content: center;
+  padding: 18px 0 4px;
+}
+
+.rcs-badge {
+  font-size: 11px;
+  border: 1px solid var(--rcs-border);
+  border-radius: 999px;
+  padding: 0 8px;
+  color: var(--rcs-muted);
+}
+
+/* ---------------------------------------------------------------- Facets */
+
+.rcs-facets {
+  grid-area: facets;
+  position: sticky;
+  top: calc(var(--rcs-headh, 190px) + 12px);
+  align-self: start;
+  padding-top: 8px;
+}
+
+/* The content of the column lies in a block of its own: below 1000 pixels of
+   frame width it becomes the collapsible bar in the main area. */
+.rcs-facets-body {
+  display: grid;
+  gap: 18px;
+}
+
+/* The toggle of the bar. It appears only in the narrow form in the
+   main area (see "Narrow") and otherwise does not stand in the way. */
+.rcs-facets-toggle {
+  display: none;
+}
+
+.rcs-facetgroup h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--rcs-hint);
+  display: flex;
+  justify-content: space-between;
+}
+
+.rcs-facetgroup h3 button {
+  border: 0;
+  background: none;
+  color: var(--rcs-accent);
+  font-size: 11.5px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+  padding: 0;
+  cursor: pointer;
+}
+
+.rcs-facet {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--rcs-radius);
+  background: none;
+  text-align: start;
+  font-size: 13px;
+  color: var(--rcs-fg);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.rcs-facet::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  bottom: 3px;
+  height: 2px;
+  width: var(--rcs-w, 0%);
+  max-width: calc(100% - 16px);
+  background: var(--rcs-border-strong);
+  border-radius: 2px;
+}
+
+.rcs-facet:hover {
+  background: var(--rcs-panel);
+}
+
+.rcs-facet--on {
+  background: color-mix(in srgb, var(--rcs-accent) 10%, var(--rcs-panel));
+  color: var(--rcs-accent);
+  font-weight: 600;
+}
+
+.rcs-facet--on::after {
+  background: var(--rcs-accent);
+}
+
+.rcs-facetname {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  position: relative;
+}
+
+.rcs-facetcount {
+  color: var(--rcs-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  position: relative;
+}
+
+.rcs-facet--on .rcs-facetcount {
+  color: var(--rcs-accent);
+}
+
+.rcs-tip {
+  font-size: 12.5px;
+  color: var(--rcs-muted);
+  background: var(--rcs-panel);
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius-lg);
+  padding: 12px 14px;
+  margin: 0;
+}
+
+/* ------------------------------------------------------------ No results */
+
+.rcs-empty {
+  padding: 24px 0 12px;
+  max-width: 560px;
+}
+
+.rcs-empty h2 {
+  font-size: 17px;
+  margin: 0 0 6px;
+  font-weight: 700;
+}
+
+.rcs-empty p {
+  margin: 0 0 16px;
+  color: var(--rcs-muted);
+}
+
+.rcs-relax {
+  display: grid;
+  gap: 8px;
+}
+
+.rcs-relax button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: start;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius-lg);
+  background: var(--rcs-panel);
+  cursor: pointer;
+}
+
+.rcs-relax button:hover {
+  border-color: var(--rcs-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--rcs-accent) 14%, transparent);
+}
+
+.rcs-big {
+  font: 700 18px/1 inherit;
+  color: var(--rcs-accent);
+  min-width: 54px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rcs-relaxtext {
+  flex: 1;
+}
+
+.rcs-relax svg {
+  width: 16px;
+  height: 16px;
+  color: var(--rcs-hint);
+}
+
+/* --------------------------------------------------------------- Footer */
+
+.rcs-footer {
+  margin-top: 32px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rcs-border);
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--rcs-hint);
+}
+
+.rcs-footer a {
+  color: var(--rcs-muted);
+}
+
+.rcs-indexstatus {
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------- Notices */
+
+.rcs-notice {
+  background: var(--rcs-panel);
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius);
+  padding: 10px 12px;
+  margin: 10px 0;
+  font-size: 14px;
+}
+
+.rcs-notice--error {
+  border-color: var(--rcs-error);
+  color: var(--rcs-error);
+}
+
+/* The second attempt after a rejected exchange (card K-027): small and in
+   the colour of the notice, so that it does not look like the main action of the page. */
+.rcs-notice-retry {
+  margin-inline-start: 8px;
+  padding: 2px 8px;
+  border: 1px solid currentColor;
+  border-radius: var(--rcs-radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.rcs-notice-retry:hover {
+  background: var(--rcs-panel);
+}
+
+.rcs-help {
+  background: var(--rcs-panel);
+  border-radius: var(--rcs-radius);
+  padding: 12px 16px;
+  margin: 12px 0;
+  border: 1px solid var(--rcs-border);
+}
+
+.rcs-help ul {
+  margin: 6px 0 0;
+  padding-inline-start: 20px;
+}
+
+.rcs-legend {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--rcs-muted);
+  margin: 0 0 4px;
+}
+
+/* ---------------------------------------------------------------- Narrow */
+
+/* In the main area the frame is only as wide as the main area of the
+   start page (around 1086 at a 1366 pixel window). There the column steps to
+   the side of the result list from 1000 pixels on; below that it becomes the bar
+   above the list. Overlay and standalone page keep the break at
+   1180 pixels. */
+@media (max-width: 999px) {
+  .rcs-shell[data-embed="home"] .rcs-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "facets"
+      "main";
+    row-gap: 12px;
+  }
+  .rcs-shell[data-embed="home"] .rcs-facets {
+    position: static;
+  }
+  .rcs-shell[data-embed="home"] .rcs-facets-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 40px;
+    padding: 0 12px;
+    border: 1px solid var(--rcs-border);
+    border-radius: var(--rcs-radius-lg);
+    background: var(--rcs-panel);
+    color: var(--rcs-fg);
+    font-size: 13px;
+    font-weight: 600;
+    text-align: start;
+    cursor: pointer;
+  }
+  .rcs-shell[data-embed="home"] .rcs-facets-toggle:hover {
+    border-color: var(--rcs-border-strong);
+  }
+  .rcs-shell[data-embed="home"] .rcs-facets-toggle svg {
+    width: 14px;
+    height: 14px;
+    margin-inline-start: auto;
+    transition: transform 0.15s ease;
+  }
+  .rcs-shell[data-embed="home"] .rcs-facets:not(.rcs-facets--collapsed) .rcs-facets-toggle svg {
+    transform: rotate(180deg);
+  }
+  .rcs-shell[data-embed="home"] .rcs-facets-body {
+    padding-top: 12px;
+  }
+  .rcs-shell[data-embed="home"] .rcs-facets--collapsed .rcs-facets-body {
+    display: none;
+  }
+}
+
+@media (max-width: 1180px) {
+  .rcs-shell:not([data-embed="home"]) .rcs-body {
+    grid-template-columns: 1fr;
+    /* Without this line the "facets" track would stay in the grid as an empty
+       implicit column: the result list would lose the column gap, although the
+       column is hidden. */
+    grid-template-areas: "main";
+  }
+  .rcs-shell:not([data-embed="home"]) .rcs-facets {
+    display: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .rcs-shell {
+    padding: 0 16px 24px;
+  }
+  .rcs-head {
+    margin: 0 -16px;
+    padding: 12px 16px 0;
+  }
+  .rcs-btntext {
+    display: none;
+  }
+  .rcs-qask {
+    display: none;
+  }
+  .rcs-sort .rcs-seg button {
+    padding: 0 7px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ------------------------------------------------- Admin (K-010) */
+/*
+ * A section of its own at the end of the file: parallel loops add to style.css at their
+ * places, so that the changes do not write into the same lines.
+ */
+
+.rcs-admin {
+  padding-bottom: 8px;
+}
+
+.rcs-admin-group {
+  margin: 20px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--rcs-muted);
+}
+
+.rcs-admin-intro {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: var(--rcs-muted);
+}
+
+.rcs-admin-card {
+  margin: 14px 0;
+  padding: 16px 18px;
+  background: var(--rcs-panel);
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius-lg);
+}
+
+.rcs-admin-cardtitle {
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rcs-border);
+}
+
+.rcs-admin-card > .rcs-admin-cardtitle:not(:first-child) {
+  margin-top: 18px;
+}
+
+/* One row per setting: name, field, description. Two columns, so that the
+   surface in the main area (1160 px) does not run into a horizontal bar. */
+.rcs-admin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.rcs-admin-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  background: var(--rcs-panel-2);
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius);
+  min-width: 0;
+}
+
+/* Multi-line fields stand in a full row of their own below the single-line ones
+   (K-034): a long text in a 260-px box would not be readable. */
+.rcs-admin-item--wide {
+  grid-column: 1 / -1;
+}
+
+.rcs-admin-itemhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rcs-admin-itemname {
+  font-weight: 600;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.rcs-admin-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--rcs-muted);
+}
+
+/* The four parts of a description (K-026): one line each, the label bold. */
+.rcs-admin-descpart {
+  margin: 0;
+}
+
+.rcs-admin-descpart + .rcs-admin-descpart {
+  margin-top: 3px;
+}
+
+.rcs-admin-desclabel {
+  font-weight: 600;
+}
+
+/* Enumeration as boxes (K-026): wrapping, so that long words fit. */
+.rcs-admin-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.rcs-admin-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rcs-admin-choice input {
+  width: 16px;
+  height: 16px;
+}
+
+.rcs-admin-choicelabel {
+  font-size: 13px;
+}
+
+.rcs-admin-locked {
+  margin: 0;
+  font-size: 12px;
+  color: var(--rcs-muted);
+}
+
+/* The connection as a table (K-029): read-only, three columns. Long addresses
+   wrap, so that no horizontal bar appears in the main area (1160 px). */
+.rcs-admin-infra {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  table-layout: fixed;
+}
+
+.rcs-admin-infra th,
+.rcs-admin-infra td {
+  text-align: left;
+  vertical-align: top;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--rcs-border);
+  overflow-wrap: anywhere;
+}
+
+.rcs-admin-infra thead th {
+  font-size: 12px;
+  color: var(--rcs-muted);
+  font-weight: 600;
+  border-bottom: 1px solid var(--rcs-border);
+}
+
+.rcs-admin-infra tbody th {
+  font-weight: 600;
+  width: 30%;
+}
+
+.rcs-admin-infra td:last-child,
+.rcs-admin-infra thead th:last-child {
+  width: 22%;
+}
+
+.rcs-admin-infravalue {
+  font-family: ui-monospace, monospace;
+}
+
+.rcs-admin-infravalue--masked {
+  color: var(--rcs-muted);
+}
+
+.rcs-admin-item .rcs-input,
+.rcs-admin-item .rcs-select {
+  width: 100%;
+  /* The field inherits `flex: 1` from the search field; in the card (flex column) it would
+     grow to the card height that way. Here it stays as tall as its content. */
+  flex: 0 0 auto;
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius);
+  padding: 6px 8px;
+  background: var(--rcs-panel);
+}
+
+.rcs-admin-item .rcs-input:disabled,
+.rcs-admin-item .rcs-select:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* The text field of the system prompt (K-034): eight lines, adjustable
+   in height, in the admin font instead of the large font of the
+   search field. */
+.rcs-admin-item .rcs-textarea {
+  min-height: 9rem;
+  resize: vertical;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.rcs-admin-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rcs-admin-switch input {
+  width: 16px;
+  height: 16px;
+}
+
+.rcs-admin-switchtext {
+  font-size: 13px;
+  color: var(--rcs-muted);
+}
+
+.rcs-admin-cardfoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.rcs-admin-msg {
+  font-size: 13px;
+  color: var(--rcs-muted);
+}
+
+.rcs-admin-msg--error {
+  color: var(--rcs-error);
+}
+
+.rcs-link--danger {
+  color: var(--rcs-error);
+}
+
+/* Operations: the state as a list of label and value. */
+.rcs-admin-ops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.rcs-admin-status {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+  flex: 1 1 420px;
+}
+
+.rcs-admin-status div {
+  min-width: 0;
+}
+
+.rcs-admin-status dt {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--rcs-muted);
+}
+
+.rcs-admin-status dd {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.rcs-admin-reindex {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rcs-border);
+}
+
+.rcs-admin-progresswrap {
+  margin-top: 8px;
+}
+
+.rcs-admin-progress {
+  width: 100%;
+  height: 8px;
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  background: var(--rcs-panel-2);
+  overflow: hidden;
+}
+
+.rcs-admin-progress::-webkit-progress-bar {
+  background: var(--rcs-panel-2);
+}
+
+.rcs-admin-progress::-webkit-progress-value {
+  background: var(--rcs-accent);
+}
+
+.rcs-admin-progress::-moz-progress-bar {
+  background: var(--rcs-accent);
+}
+
+/* Provider profiles: list and form. */
+.rcs-admin-providers {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rcs-border);
+}
+
+.rcs-admin-providerlist {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.rcs-admin-provider {
+  padding: 10px 12px;
+  background: var(--rcs-panel-2);
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius);
+}
+
+.rcs-admin-provideractions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.rcs-admin-providerform {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px dashed var(--rcs-border-strong);
+  border-radius: var(--rcs-radius);
+}
+
+@media (max-width: 860px) {
+  .rcs-admin-card {
+    padding: 12px;
+  }
+}
+
+/* Startup path (K-023): a message instead of the page when the service does not answer. */
+.rcs-boot-notice {
+  max-width: 26rem;
+  margin: 56px auto;
+  text-align: center;
+}
+.rcs-boot-notice p {
+  margin: 0 0 12px;
+}
+
+/* ------------------------------------------ Saved searches (K-024) */
+
+/* The frame of the right column. Facets and saved searches share
+   the one grid column (`grid-area: facets`); two children of the grid would
+   otherwise lie in a second row. Sticking, position and gap the
+   frame takes over from the facets, which therefore no longer stick themselves here. */
+.rcs-side {
+  grid-area: facets;
+  position: sticky;
+  top: calc(var(--rcs-headh, 190px) + 12px);
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+  padding-top: 8px;
+}
+
+.rcs-side .rcs-facets {
+  position: static;
+  top: auto;
+  padding-top: 0;
+}
+
+.rcs-saved {
+  min-width: 0;
+}
+
+.rcs-savedtoggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--rcs-hint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.rcs-savedtoggle svg {
+  width: 14px;
+  height: 14px;
+  transition: transform 0.15s ease;
+}
+
+.rcs-savedtoggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.rcs-savedbody {
+  display: grid;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.rcs-savednew {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius-lg);
+  background: var(--rcs-panel);
+  color: var(--rcs-fg);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.rcs-savednew:hover {
+  border-color: var(--rcs-border-strong);
+}
+
+.rcs-savednew svg {
+  width: 14px;
+  height: 14px;
+}
+
+.rcs-savedempty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--rcs-muted);
+}
+
+.rcs-savedlist {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* From five entries on the list scrolls within itself (K-035): roughly five rows of height
+   (30rem = 420px at the 14-px root, one entry measures roughly 85px), the head and
+   "Delete history" stay in place. The bar is thin and takes the border and
+   text colour of the theme, so that it stays calm in light and dark. Without
+   overscroll-behavior: the mouse wheel passes from the end of the list into the column,
+   instead of ending in a dead end. */
+.rcs-savedlist--scroll {
+  max-height: 30rem;
+  overflow-y: auto;
+  padding-inline-end: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rcs-border-strong) transparent;
+}
+
+.rcs-savedlist--scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.rcs-savedlist--scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rcs-savedlist--scroll::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: var(--rcs-border-strong);
+}
+
+.rcs-savedlist--scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--rcs-muted);
+}
+
+/* The box is reachable with the keyboard (tabindex), so that the arrow keys
+   scroll it; the ring shows where one stands. */
+.rcs-savedlist--scroll:focus-visible {
+  outline: 2px solid var(--rcs-muted);
+  outline-offset: 2px;
+  border-radius: var(--rcs-radius);
+}
+
+.rcs-saveditem {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius-lg);
+  background: var(--rcs-panel);
+  min-width: 0;
+}
+
+.rcs-saveditem--on {
+  border-color: var(--rcs-accent);
+  box-shadow: inset 2px 0 0 var(--rcs-accent);
+}
+
+.rcs-savedopen {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--rcs-fg);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.rcs-savedhead {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rcs-savedq {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rcs-savedagent {
+  flex: 0 0 auto;
+  color: var(--rcs-accent);
+}
+
+.rcs-savedagent svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Counter "what is new" (K-049): a dot and the number, small and calm. */
+.rcs-savedalarm {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  color: var(--rcs-accent);
+}
+
+.rcs-saveddot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.rcs-savednum {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A fixed time window cannot report anything new; that stands there as a hint. */
+.rcs-savedfixed {
+  font-size: 11px;
+  color: var(--rcs-hint);
+}
+
+.rcs-savedwhen {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--rcs-hint);
+}
+
+.rcs-savedchips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.rcs-savedchip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--rcs-chip, var(--rcs-panel));
+  font-size: 11px;
+  color: var(--rcs-muted);
+}
+
+.rcs-savedactions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rcs-savedact {
+  padding: 2px 6px;
+  border: 0;
+  background: none;
+  color: var(--rcs-muted);
+  font-size: 11px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.rcs-savedact:hover {
+  color: var(--rcs-fg);
+}
+
+.rcs-saveddel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-inline-start: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--rcs-hint);
+  cursor: pointer;
+}
+
+.rcs-saveddel:hover {
+  color: var(--rcs-fg);
+  background: var(--rcs-hover, transparent);
+}
+
+.rcs-saveddel svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Below 1000 pixels the column in the main area becomes the bar above the
+   result list; the frame does not stick there. The facets bring their
+   own toggle, the saved searches theirs. */
+@media (max-width: 999px) {
+  .rcs-shell[data-embed="home"] .rcs-side {
+    position: static;
+    top: auto;
+  }
+}
+
+/* Follow-up from the review (K-024): with up to 20 entries the column is
+   taller than the screen. A sticking frame then has to scroll itself,
+   otherwise the lower entries are not reachable. In the narrow bar
+   that does not apply — there it stands in the flow. */
+.rcs-side {
+  max-height: calc(100vh - var(--rcs-headh, 190px) - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 999px) {
+  .rcs-shell[data-embed="home"] .rcs-side {
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+/* Overlay and standalone page hide the column below 1180 pixels
+   (above for .rcs-facets). The frame carries the grid area; without this
+   rule it would stay visible and land in an implicit row below the
+   result list. */
+@media (max-width: 1180px) {
+  .rcs-shell:not([data-embed="home"]) .rcs-side {
+    display: none;
+  }
+}
+
+/* Chip and delete button modelled on .rcs-chip: the variables
+   --rcs-chip and --rcs-hover do not exist in the project, the fallback values
+   would have swallowed the lift. */
+.rcs-savedchip {
+  border: 1px solid var(--rcs-border);
+  background: var(--rcs-panel);
+}
+
+.rcs-saveddel:hover {
+  background: var(--rcs-border);
+}
+
+/* The second click empties the list: the confirmation stands on the button itself and
+   is recognisable by the colour. */
+.rcs-savedact--ask {
+  color: var(--rcs-accent);
+  font-weight: 600;
+}
+
+/* Header row of the block: toggle and "Delete history" stand side by side.
+   Without this rule the width of the toggle forces a second row. */
+.rcs-savedrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.rcs-savedrow .rcs-savedtoggle {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.rcs-savedrow .rcs-savedact {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* .rcs-facets comes with align-self: start (from the time when it was the
+   grid column itself). In the shared frame it is a flex child; without stretch
+   it shrinks to its text width in the narrow bar instead of filling the
+   bar. */
+.rcs-side .rcs-facets {
+  align-self: stretch;
+}
+
+/* ------------------------------------------------- Loading more (K-036) */
+
+/* Below each other instead of beside each other: with the loading indicator beside it the
+   button would shift aside by half a text width on every load. */
+.rcs-more {
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.rcs-moreloading {
+  margin: 0;
+  font-size: 13px;
+  color: var(--rcs-muted);
+}
+
+/* The point at the end of the list where the IntersectionObserver hangs. It needs
+   height: an element without an area reports no
+   isIntersecting in some browsers. Invisible, so that the list does not grow by a point. */
+.rcs-sentinel {
+  height: 1px;
+  width: 100%;
+}
+
+
+/* Status card "Connection to Rocket.Chat" (K-037). One row per check point:
+   state, title, hint. The state stands there as a word, not only as a colour:
+   the colour alone would be no statement for colour weakness. */
+.rcs-setup-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rcs-setup-item {
+  display: grid;
+  grid-template-columns: minmax(72px, max-content) 1fr;
+  gap: 2px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--rcs-border, #d7d7d7);
+  border-left-width: 4px;
+  border-radius: 6px;
+}
+
+.rcs-setup-item[data-state="ok"] {
+  border-left-color: var(--rcs-border-strong);
+}
+
+.rcs-setup-item[data-state="bad"] {
+  border-left-color: var(--rcs-error);
+}
+
+.rcs-setup-state {
+  font-size: 0.8em;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  align-self: center;
+}
+
+.rcs-setup-item[data-state="ok"] .rcs-setup-state {
+  color: var(--rcs-muted);
+}
+
+.rcs-setup-item[data-state="bad"] .rcs-setup-state {
+  color: var(--rcs-error);
+}
+
+.rcs-setup-item[data-state="warn"] {
+  border-left-color: var(--rcs-warn);
+}
+
+.rcs-setup-item[data-state="warn"] .rcs-setup-state {
+  color: var(--rcs-warn);
+}
+
+.rcs-setup-title {
+  font-weight: 600;
+}
+
+.rcs-setup-hint {
+  grid-column: 2;
+  font-size: 0.9em;
+}
+
+
+/* ------------------------------------------------------------ Context (K-040) */
+
+/* The context view is a small history: a header row with number and
+   close, below it one row per message as in the result list. The
+   height is limited, so that a long history does not cut off the list;
+   its own bar keeps the scrolling within the frame. All colours come from the
+   base values, so that light and dark are right without a second rule. */
+.rcs-context {
+  margin-top: 12px;
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius);
+  background: var(--rcs-panel);
+  overflow: hidden;
+}
+
+.rcs-contexthead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--rcs-border);
+  background: var(--rcs-panel-2);
+  font-size: 12px;
+}
+
+.rcs-contexttitle {
+  font-weight: 600;
+  color: var(--rcs-muted);
+}
+
+.rcs-contextlist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 60vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.rcs-contextitem {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--rcs-border);
+}
+
+.rcs-contextlist .rcs-contextitem:first-child {
+  border-top: 0;
+}
+
+/* The found passage carries a border and a surface: the border sits as an
+   inner shadow, so that the row does not jump by its width. */
+.rcs-contextitem--target {
+  background: color-mix(in srgb, var(--rcs-accent) 7%, transparent);
+  box-shadow: inset 0 0 0 1px var(--rcs-accent);
+}
+
+.rcs-avatar--context {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font-size: 10px;
+}
+
+.rcs-contextbody {
+  flex: 1;
+  min-width: 0;
+}
+
+.rcs-contexthere {
+  margin-inline-start: auto;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--rcs-accent);
+  color: var(--rcs-accent-fg);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* The text of a context row arrives rendered (web/app/markdown.tsx): paragraphs,
+   lists, code, quotes and tables need spacing, the link the colour of the
+   page, the mark the same surface as in the result list. */
+.rcs-md {
+  margin-top: 2px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--rcs-fg);
+  overflow-wrap: anywhere;
+}
+
+.rcs-md p {
+  margin: 0 0 6px;
+}
+
+.rcs-md p:last-child,
+.rcs-md ul:last-child,
+.rcs-md ol:last-child,
+.rcs-md pre:last-child {
+  margin-bottom: 0;
+}
+
+.rcs-md ul,
+.rcs-md ol {
+  margin: 4px 0 6px;
+  padding-inline-start: 20px;
+}
+
+.rcs-md li {
+  margin: 2px 0;
+}
+
+.rcs-md pre {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: var(--rcs-radius);
+  background: var(--rcs-panel-2);
+  overflow-x: auto;
+}
+
+.rcs-md code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--rcs-panel-2);
+}
+
+.rcs-md pre code {
+  padding: 0;
+  background: none;
+}
+
+.rcs-md blockquote {
+  margin: 6px 0;
+  padding-inline-start: 10px;
+  border-inline-start: 3px solid var(--rcs-border-strong);
+  color: var(--rcs-muted);
+}
+
+.rcs-md a {
+  color: var(--rcs-accent);
+}
+
+.rcs-md mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--rcs-mark);
+  color: var(--rcs-mark-fg);
+}
+
+.rcs-md table {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.rcs-md th,
+.rcs-md td {
+  padding: 3px 6px;
+  border: 1px solid var(--rcs-border);
+}
+
+/* An image from a message is not loaded; its name stands as text. */
+.rcs-mdimg {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--rcs-panel-2);
+  color: var(--rcs-muted);
+  font-size: 12px;
+}
+
+/* -------------------------------------------- K-053 "Narrow down" as a hint row
+
+   The section in the suggestion window is an insertion aid for the
+   search syntax, not a filter state. Therefore no borders, no surface and
+   no chip feel here: a calm row of small, monospace set abbreviations in
+   the colour of the secondary text. The rules deliberately override the earlier
+   chip block further up, instead of replacing it — this file carries parallel
+   changes, and a section of its own at the end keeps them apart. */
+
+/* A long word list used to push the window unchecked over the edge;
+   with a full list the height is now capped and the content rolls. The
+   cap lies so low that the window no longer covers the agent
+   (K-092): half the height, at most 420 pixels. */
+.rcs-qpop {
+  max-height: min(50vh, 420px);
+  overflow-y: auto;
+}
+
+.rcs-poph--hint {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  padding-bottom: 2px;
+  /* --rcs-hint (2.6:1 on white) no longer carries the smaller font. */
+  color: var(--rcs-muted);
+}
+
+.rcs-syntax {
+  gap: 0 14px;
+  padding: 0 8px 8px;
+}
+
+.rcs-syntax button {
+  border: 0;
+  background: none;
+  padding: 1px 0;
+  border-radius: 3px;
+  cursor: pointer;
+  font: 500 11.5px/1.8 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  color: var(--rcs-muted);
+}
+
+.rcs-syntax button span {
+  margin-inline-start: 5px;
+  font: 400 11px/1.8 var(--rcs-font, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif);
+  color: var(--rcs-muted);
+}
+
+/* The abbreviations are a hint, not a target: the underline only shows on
+   hover that something can be inserted. The focus ring comes from the
+   general :focus-visible rule above. */
+.rcs-syntax button:hover {
+  border: 0;
+  color: var(--rcs-accent);
+  text-decoration: underline;
+}
+
+/* -------------------------------------- K-050 abbreviation overview ("?")
+
+   A box over the page, not a window of its own: the background stays
+   visible and only dims. It lies over head and suggestion window (z-index 10
+   and 30), because it shields the whole page as long as it is open.
+
+   The veil is a neutral black, no colour from the theme: --rcs-fg
+   is light in the dark theme and would give a white mist there. Which of the
+   two values applies is decided by color-scheme and not by the operating system
+   setting: in the main area and in the overlay the theme comes from the palette
+   of the client (web/app/theme.ts sets color-scheme), and light-dark() follows
+   exactly this statement. The first line is the fallback for browsers without
+   light-dark(). */
+
+.rcs-keys {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgb(0 0 0 / 0.45);
+  background: light-dark(rgb(0 0 0 / 0.45), rgb(0 0 0 / 0.62));
+}
+
+.rcs-keysbox {
+  width: min(520px, 100%);
+  max-height: min(80vh, 640px);
+  overflow-y: auto;
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius-lg);
+  background: var(--rcs-panel);
+  color: var(--rcs-fg);
+  padding: 16px 20px 18px;
+  box-shadow: 0 18px 48px rgb(0 0 0 / 0.28);
+}
+
+.rcs-keyshead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rcs-keysh {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.rcs-keysclose {
+  padding: 2px 6px;
+}
+
+.rcs-keyslist {
+  margin: 10px 0 0;
+}
+
+.rcs-keysrow {
+  display: grid;
+  grid-template-columns: minmax(150px, max-content) 1fr;
+  gap: 12px;
+  padding: 5px 0;
+  border-top: 1px solid var(--rcs-border);
+}
+
+.rcs-keysrow dt {
+  margin: 0;
+}
+
+.rcs-keysrow dd {
+  margin: 0;
+  color: var(--rcs-muted);
+}
+
+.rcs-keysrow kbd {
+  font: 500 12px/1.6 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  padding: 1px 5px;
+  border: 1px solid var(--rcs-border);
+  border-radius: 4px;
+  background: var(--rcs-panel-2);
+  color: var(--rcs-fg);
+  white-space: nowrap;
+}
+
+.rcs-keyshint {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--rcs-muted);
+}
+
+.rcs-helpkeys {
+  margin-top: 10px;
+}
+
+/* ------------------------------------------------------- Export (K-048) */
+
+/* The footer of the result list: choice and button in one row, below the
+   last row. Without results it does not exist (the frame then does not draw it
+   at all). */
+.rcs-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 0 2px;
+  border-top: 1px solid var(--rcs-border);
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--rcs-muted);
+}
+
+.rcs-exportlabel {
+  color: var(--rcs-muted);
+}
+
+.rcs-exportselect {
+  font: inherit;
+  color: var(--rcs-fg);
+  background: var(--rcs-surface);
+  border: 1px solid var(--rcs-border);
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+
+/* The message takes the whole width: it stands below the row and should not
+   shift the button. */
+.rcs-export .rcs-notice {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* ---------------------------------------------------- Room rows (K-070) */
+
+/* The section above the result list. It carries the surface of the page; the
+   row itself is a surface of its own, so that it is recognisable as a room and
+   all three text levels have a checked ground (--rcs-panel). The
+   dividing line says: the rooms end here, below it the messages begin. */
+.rcs-roomhits {
+  margin: 0 0 12px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--rcs-border);
+}
+
+.rcs-roomhitshead {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rcs-muted);
+}
+
+.rcs-roomhit {
+  display: grid;
+  grid-template-columns: 24px 1fr;
+  gap: 10px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius);
+  background: var(--rcs-panel);
+  color: var(--rcs-fg);
+  text-decoration: none;
+}
+
+/* No surface change on hover: a tinted ground shifts the
+   contrast of the three text levels. The stronger border and the underlined name
+   show the same, without changing the calculation. */
+.rcs-roomhit:hover,
+.rcs-roomhit:focus-visible {
+  border-color: var(--rcs-border-strong);
+}
+.rcs-roomhit:hover .rcs-roomhitname,
+.rcs-roomhit:focus-visible .rcs-roomhitname {
+  text-decoration: underline;
+}
+
+.rcs-roomhit:focus-visible {
+  outline: 2px solid var(--rcs-accent);
+  outline-offset: 1px;
+}
+
+.rcs-roomhiticon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--rcs-muted);
+}
+.rcs-roomhiticon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.rcs-roomhitbody {
+  display: block;
+  min-width: 0;
+}
+
+.rcs-roomhithead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rcs-roomhitname {
+  font-weight: 600;
+}
+
+/* The origin of the excerpt: a word, no box. A box would have to carry the
+   second-level surface, and there the muted tone reaches only
+   4.37:1 in the light (K-070, measured). */
+.rcs-roomhitfield {
+  font-size: 11px;
+  color: var(--rcs-muted);
+}
+
+/* The excerpt carries the same highlighting as a hit; it is text,
+   not a heading, therefore muted. */
+.rcs-roomhitsnippet {
+  display: block;
+  margin: 2px 0 4px;
+  color: var(--rcs-muted);
+  overflow-wrap: anywhere;
+}
+.rcs-roomhitsnippet mark {
+  background: var(--rcs-mark);
+  color: var(--rcs-mark-fg);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.rcs-roomhitopen {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--rcs-accent);
+}
+.rcs-roomhitopen svg {
+  width: 12px;
+  height: 12px;
+}

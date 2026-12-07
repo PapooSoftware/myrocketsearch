@@ -1,0 +1,51 @@
+MyRocketSearch
+==============
+
+MyRocketSearch by Papoo Software & Media GmbH
+https://github.com/PapooSoftware/myrocketsearch
+
+This work is licensed under the GNU Affero General Public License, version 3
+(SPDX-License-Identifier: AGPL-3.0-only). The complete licence text stands in
+the file LICENSE in the root directory (wording of the version of 19 November
+2007). That version was taken from this machine's own copy, not downloaded from
+the network; where the line breaks differ, the published text at
+https://www.gnu.org/licenses/agpl-3.0.txt applies.
+
+In addition, the attribution under §7(b) AGPLv3 applies: the notice
+"MyRocketSearch by Papoo Software & Media GmbH" with the link to the repository
+has to be preserved in every version and has to be visible in the search
+interface as well as in the administration.
+
+
+Analyzer resources
+------------------
+
+The German analyzer needs a word list that is not part of this repository. It is
+generated at setup with `npm run analyzer:resources` from locally installed
+packages (script: scripts/fetch-analyzer-resources.mjs) and afterwards lies in
+opensearch/resources/de/de_DE.words. Its licence is compatible with AGPL-3.0, so
+redistribution would be permitted; the file is still not versioned, so that this
+repository carries no third-party data.
+
+1. Word list (de_DE.words)
+   Sources:
+   a) Debian package hunspell-de-de-frami, file
+      /usr/share/hunspell/de_DE_frami.dic, derived from the
+      igerman98 dictionary.
+      Copyright: 1998-2017 Bjoern Jacke, 1998-2017 Franz Michael Baumann.
+      License: GPL-2 or GPL-3 (Debian copyright: "License: GPL-2 or GPL-3");
+      this project uses the choice GPL-3, which is compatible with AGPL-3.0.
+   b) Debian package hyphen-de, file /usr/share/hyphen/hyph_de_DE.dic, and indeed
+      only the list of words and compounds it contains for the COMPOUND
+      attribute (the hyphenation patterns themselves are not used).
+      Copyright: Marco Huggenberger, Daniel Naber, Karl Zeiler.
+      License: LGPL-2 or later (Debian copyright: "License: LGPL-2+").
+
+Hyphenation patterns are deliberately not used: Lucene puts them into a
+TernaryTree that aborts with ArrayIndexOutOfBoundsException respectively
+StackOverflowError for German pattern sets of this size. The measurement is in
+eval/REPORT.md; the decomposition runs over the word list
+(dictionary_decompounder).
+
+If one of the packages is missing, the script stops with a message naming the
+Debian package to install. It loads nothing from the network.

@@ -1,0 +1,391 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Compose example for running MyRocketSearch ALONGSIDE an existing
+# Rocket.Chat installation (plan section 10, task 8.1). It starts only what
+# MyRocketSearch itself needs: OpenSearch, the search service and the indexer.
+# MongoDB and Rocket.Chat come with the existing installation.
+#
+# Not intended for development: that is what compose.dev.yml in the
+# root directory is for (MongoDB, OpenSearch, Rocket.Chat for measurement and tests);
+# development starts the search service with `npm run serve`. Here the
+# OpenSearch security plugin is enabled, there are no published
+# database ports and no test accounts.
+#
+# Before the first start, see docs/install.md:
+#   1. Run `init` in the directory of this file — it finds the network,
+#      MongoDB and Rocket.Chat, creates the read-only database user, generates
+#      keys and passwords and writes `.env` (chmod 600). A second
+#      run changes only what is missing or differs.
+#   2. Nothing else (K-100): `up -d` builds the first index itself. For a
+#      German archive the `analyzer-resources` service creates the word list
+#      on the first start; for that it needs network access to the packages of the
+#      distribution once and does nothing afterwards.
+#   3. File contents are a profile of their own (`files`, see the xberg service):
+#      `docker compose --profile files up -d` and set RCSEARCH_INDEX_EXTRACT_URL in
+#      `.env`. Without that profile the indexer reads no files.
+#
+# Running the published image (K-098): this file needs no checkout. It pulls
+# ghcr.io/papoosoftware/myrocketsearch at the tag from MRS_VERSION and works from
+# any directory that holds this file and `.env`. The only host path it uses is
+# ./opensearch/resources, relative to this file - that is where step 3 writes
+# the word list. Run it from that directory: started as `deploy/compose.example.yml`
+# from somewhere else, the path resolves next to the file, not next to you.
+# Building the image from source instead is the variant at the end of this file.
+#
+# Wiring to the infrastructure (K-029): the addresses, credentials, ports and
+# roles in this example and in `.env` are the only place where these
+# values are set. The search administration shows them read-only
+# (value, origin, restart hint) and rejects a write attempt with 400;
+# a change takes effect after a restart of the affected services.
+#
+# Required values without a default abort the start with a message instead of
+# a silent default — this concerns the database address, the address of
+# Rocket.Chat, the key, and since K-106 also the installation's own names and
+# its published port. No container, volume or network name is fixed any more:
+# they follow COMPOSE_PROJECT_NAME from `.env`, and two installations on one
+# machine therefore do not collide.
+
+services:
+  # --------------------------------------------------------------- OpenSearch
+  # Login is enabled. The HTTP layer runs without TLS because the
+  # search service approaches the node with basic auth and carries no own
+  # CA material (src/clients.ts); the network is internal, only the
+  # reverse proxy opens to the outside. Whoever wants TLS here as well gives the search service
+  # a certificate of its own for the name `opensearch` and sets
+  # NODE_EXTRA_CA_CERTS to the CA — described in docs/security.md.
+  opensearch:
+    image: opensearchproject/opensearch:3.10.1
+    # Disable TLS on the REST layer; login stays in place.
+    command: ["opensearch", "-Eplugins.security.ssl.http.enabled=false"]
+    environment:
+      - cluster.name=mrs
+      - node.name=mrs-opensearch
+      - discovery.type=single-node
+      - bootstrap.memory_lock=true
+      # Heap: at least 1 GB for around 500,000 messages (measured: with 512 MB
+      # the circuit breaker trips on normal requests as soon as two indices
+      # are full; in a fresh test with few messages 512 MB is enough).
+      # Do not place it above half of the machine's memory. The
+      # mem_limit has to lie above the heap (JVM overhead); a limit equal to
+      # the heap gets the container killed by the cgroup OOM killer.
+      - OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g
+      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${OPENSEARCH_INITIAL_ADMIN_PASSWORD:?OPENSEARCH_INITIAL_ADMIN_PASSWORD missing in .env}
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+      # Word list for the compound decomposition. It is created on the first start
+      # (service `analyzer-resources`, only for the `de` profile) and is not
+      # part of the repository.
+      - ./opensearch/resources/de:/usr/share/opensearch/config/analysis:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf -u admin:$$OPENSEARCH_INITIAL_ADMIN_PASSWORD http://localhost:9200/_cluster/health > /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 40
+      start_period: 150s
+    mem_limit: 2g
+    restart: unless-stopped
+
+  # ------------------------------------------------------------ Search service
+  # The three Rocket.Chat entries (loader script, anchor in the home area, its
+  # visibility) are written by `init` (K-099) before the first start, together
+  # with `.env`; the service therefore waits on nothing but OpenSearch. That run
+  # also leaves a personal access token behind, so the self check reads the
+  # settings without the administrative password (a token carries the rights of
+  # its account — `.env` is an administrative credential). `rcsearch setup`
+  # remains available for a manual run inside this container
+  # (`docker compose run --rm -e RCSEARCH_SETUP_ADMIN -e RCSEARCH_SETUP_PASSWORD rc-search setup`).
+  #
+  # Provides the interface, the loader and the search endpoint. To the outside only via
+  # the reverse proxy under /rc-search/; the published address below is
+  # bound to 127.0.0.1 and meant for the proxy on the same machine.
+  # If the proxy runs in a compose network of its own, the `networks` block
+  # further below is the right way — then remove `ports`.
+  rc-search:
+    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.0.0}
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    environment:
+      # MongoDB of the existing Rocket.Chat installation, read-only user.
+      - RCSEARCH_MONGO_URL=${RCSEARCH_MONGO_URL:?RCSEARCH_MONGO_URL missing in .env (mongodb://mrs_search:PASSWORD@mongo:27017/rocketchat?replicaSet=rs0&authSource=rocketchat)}
+      - RCSEARCH_MONGO_DB=${RCSEARCH_MONGO_DB:-rocketchat}
+      - RCSEARCH_OPENSEARCH_URL=http://opensearch:9200
+      - RCSEARCH_OPENSEARCH_USER=${RCSEARCH_OPENSEARCH_USER:-admin}
+      - RCSEARCH_OPENSEARCH_PASSWORD=${OPENSEARCH_INITIAL_ADMIN_PASSWORD:?OPENSEARCH_INITIAL_ADMIN_PASSWORD missing in .env}
+      # Internal address of Rocket.Chat for GET /api/v1/me.
+      - RCSEARCH_RC_INTERNAL_URL=${RCSEARCH_RC_INTERNAL_URL:?RCSEARCH_RC_INTERNAL_URL missing in .env}
+      - RCSEARCH_SECRET_KEY=${RCSEARCH_SECRET_KEY:?RCSEARCH_SECRET_KEY missing in .env (openssl rand -base64 48)}
+      - RCSEARCH_BASE_PATH=/rc-search
+      - RCSEARCH_PORT=8080
+      # Inside the container the service has to listen on all interfaces, otherwise
+      # the host's port does not reach it. To the outside it is limited by the
+      # binding of `ports` and the proxy.
+      - RCSEARCH_HOST=0.0.0.0
+      # Addresses of the own proxies whose X-Forwarded-For is honoured (see
+      # env.example). Empty means off; behind this example's proxy
+      # the entry is needed so that the limits apply per connection and per person.
+      - RCSEARCH_TRUST_PROXY=${RCSEARCH_TRUST_PROXY:-}
+      - RCSEARCH_ROLES=api
+      - RCSEARCH_ADMIN_ROLES=${RCSEARCH_ADMIN_ROLES:-admin}
+      # Further values of the wiring (K-029) that normally stay at the default.
+      # They too apply only here, not in the administration.
+      - RCSEARCH_FRAME_ANCESTORS=${RCSEARCH_FRAME_ANCESTORS:-}
+      - RCSEARCH_AUTH_CACHE_SECONDS=${RCSEARCH_AUTH_CACHE_SECONDS:-60}
+      - RCSEARCH_AUTH_SESSION_SECONDS=${RCSEARCH_AUTH_SESSION_SECONDS:-900}
+      # Display mode: home (field in Layout_Home_Body), overlay or standalone.
+      - RCSEARCH_UI_DISPLAY_MODE=${RCSEARCH_UI_DISPLAY_MODE:-home}
+      # Interface language for the loader and the page (K-107): empty keeps a
+      # stored setting (and otherwise the English default); .env can pin de or
+      # another maintained language (web/i18n). The account language of a
+      # person still comes first.
+      - RCSEARCH_UI_LANGUAGE=${RCSEARCH_UI_LANGUAGE:-}
+      # Language of the index (K-096): en as default, de for a German archive.
+      # A change requires a rebuild; the self-check reports it.
+      - RCSEARCH_INDEX_LANGUAGE=${RCSEARCH_INDEX_LANGUAGE:-en}
+      - RCSEARCH_LOG_LEVEL=${RCSEARCH_LOG_LEVEL:-info}
+      # Access token of the metrics scrape (env.example). Empty means: the
+      # endpoint stays closed, then only the token stored in the administration
+      # counts. If set, the variable locks the field in the administration.
+      - RCSEARCH_METRICS_TOKEN=${RCSEARCH_METRICS_TOKEN:-}
+      # Self-check (K-037, K-099). `init` leaves a personal
+      # access key of the administration account behind; with it the check reads the
+      # Rocket.Chat settings without a password standing in this file.
+      # If the values are missing, the six points on Rocket.Chat are red, with a hint;
+      # the service runs anyway. The key is revoked in Rocket.Chat
+      # under My Account → Security → Personal Access Tokens.
+      # RCSEARCH_LOADER_URL is the address under which the browser sees the
+      # loader — from it the comparison with Rocket.Chat's Site_Url is built.
+      - RCSEARCH_SETUP_URL=${RCSEARCH_SETUP_URL:-}
+      - RCSEARCH_SETUP_USER_ID=${RCSEARCH_SETUP_USER_ID:-}
+      - RCSEARCH_SETUP_TOKEN=${RCSEARCH_SETUP_TOKEN:-}
+      - RCSEARCH_LOADER_URL=${RCSEARCH_LOADER_URL:-}
+    volumes:
+      # Settings of the administration and state of the change stream.
+      - search-data:/data
+      - ./opensearch/resources/de:/app/opensearch/resources/de:ro
+    ports:
+      # The port on 127.0.0.1 belongs to the installation: `init` probes it and
+      # writes RCSEARCH_HOST_PORT (K-106). Inside the container the service keeps
+      # listening on 8080 — only the host side moves.
+      - 127.0.0.1:${RCSEARCH_HOST_PORT:?RCSEARCH_HOST_PORT missing in .env (init picks a free port on 127.0.0.1)}:8080
+    # Metrics are not public (K-028): Prometheus fetches them in the internal
+    # network directly from the service, for instance http://rc-search:8080/rc-search/metrics with
+    # the header "Authorization: Bearer <Token>" and the token from the
+    # setting metrics.token or RCSEARCH_METRICS_TOKEN. A
+    # Prometheus container joins the network of this installation
+    # (<COMPOSE_PROJECT_NAME>_default, the value of COMPOSE_PROJECT_NAME in .env)
+    # and needs no port of the machine (the service listens in the network on
+    # 8080 anyway). Via the reverse proxy the path does not answer: 404 with nginx and
+    # Caddy, 403 with Apache and Traefik (proxy examples in the repository, deploy/proxy/).
+    # In the network of the existing installation MongoDB and Rocket.Chat are reachable under
+    # their service names — a prerequisite for the addresses from .env.
+    # The name is set in .env (RCSEARCH_RC_NETWORK), default below.
+    networks:
+      - default
+      - rc
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- Indexer
+  # Holds the change stream and writes new and changed messages into the
+  # index. The same image, the same data directory (resume token), a different
+  # command.
+  rc-search-indexer:
+    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.0.0}
+    depends_on:
+      rc-search:
+        condition: service_started
+      # The first build (K-100) happens here; for a German archive the
+      # word list must be there beforehand, otherwise index creation fails.
+      analyzer-resources:
+        condition: service_completed_successfully
+    environment:
+      - RCSEARCH_MONGO_URL=${RCSEARCH_MONGO_URL:?RCSEARCH_MONGO_URL missing in .env}
+      - RCSEARCH_MONGO_DB=${RCSEARCH_MONGO_DB:-rocketchat}
+      - RCSEARCH_OPENSEARCH_URL=http://opensearch:9200
+      - RCSEARCH_OPENSEARCH_USER=${RCSEARCH_OPENSEARCH_USER:-admin}
+      - RCSEARCH_OPENSEARCH_PASSWORD=${OPENSEARCH_INITIAL_ADMIN_PASSWORD:?OPENSEARCH_INITIAL_ADMIN_PASSWORD missing in .env}
+      - RCSEARCH_BASE_PATH=/rc-search
+      - RCSEARCH_ROLES=indexer
+      - RCSEARCH_LOG_LEVEL=${RCSEARCH_LOG_LEVEL:-info}
+      # Content of uploaded files (K-043). Empty switches the
+      # content extraction off — that is the default since K-100: the extractor
+      # xberg belongs to the `files` profile, and without it there is no address.
+      # With `--profile files` additionally set RCSEARCH_INDEX_EXTRACT_URL in `.env`
+      # (http://xberg:8000); Compose cannot derive the value of one service
+      # from the profile of another.
+      - RCSEARCH_INDEX_EXTRACT_URL=${RCSEARCH_INDEX_EXTRACT_URL:-}
+      - RCSEARCH_INDEX_OCR_LANGUAGES=${RCSEARCH_INDEX_OCR_LANGUAGES:-deu+eng}
+      # The same language as in the search service (K-096): the indexer writes into the
+      # index that rebuild built with this profile.
+      - RCSEARCH_INDEX_LANGUAGE=${RCSEARCH_INDEX_LANGUAGE:-en}
+      # The indexer too decrypts stored secrets when needed;
+      # without a key it aborts as soon as one lies in data.sqlite.
+      - RCSEARCH_SECRET_KEY=${RCSEARCH_SECRET_KEY:?RCSEARCH_SECRET_KEY missing in .env}
+    volumes:
+      - search-data:/data
+      # The indexer builds the first index (K-100) and reads the analyzer's
+      # word list while doing so; without this mount point a German profile fails.
+      - ./opensearch/resources/de:/app/opensearch/resources/de:ro
+    networks:
+      - default
+      - rc
+      # The indexer is the only one that reaches the extractor (profile `files`).
+      # The network exists even without that service; it then carries no one.
+      - extract
+    command: ["stream"]
+    # The indexer runs no HTTP service; the image's health check
+    # would always fail here.
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
+  # --------------------------------------------- File contents (K-043)
+  # Xberg reads the content of uploaded files; scanned pages via
+  # text recognition. Internal network only: no port to the outside, no outgoing
+  # connection. The indexer fetches the bytes from Rocket.Chat's database and
+  # sends them here, the service sees no credential.
+  #
+  # Profile `files` (K-100): without the profile the service does not start, and
+  # content extraction is off — a default that, without any action by the installation,
+  # costs no half gigabyte of memory and no additional attack surface.
+  # Switching on: `docker compose --profile files up -d` and
+  # RCSEARCH_INDEX_EXTRACT_URL=http://xberg:8000 in `.env`.
+  #
+  # Version: 1.3.2 is the newest stable tag of xberg-io/xberg (03.12.2026);
+  # the old line kreuzberg-dev/kreuzberg-full is at 4.10.x and gets only
+  # bug fixes. The image lags behind the library (PyPI/npm
+  # at 1.5.5).
+  xberg:
+    image: ghcr.io/xberg-io/xberg:1.3.2
+    profiles: ["files"]
+    environment:
+      # Limit matching our 20 MB per file (the multipart frame needs air);
+      # the service's default is 100 MB.
+      - XBERG_MAX_MULTIPART_FIELD_BYTES=26214400
+      - XBERG_MAX_REQUEST_BODY_BYTES=28311552
+    # Without a cap a large PDF occupies the machine's memory; 512 MB
+    # is enough for documents up to the limit of 20 MB per file.
+    mem_limit: 512m
+    # The service parses foreign files and is therefore the largest attack surface
+    # in the setup: no additional privileges, no change of user, and a
+    # network of its own in which only the indexer stands.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - extract
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health > /dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  # ------------------------------------- Word list (first start, then nothing)
+  # Creates opensearch/resources/de/de_DE.words from the Debian packages
+  # hyphen-de and hunspell-de-de-frami. The script downloads nothing from the network; the
+  # packages come from the distribution. The file is not versioned
+  # (origin and licences: NOTICE, section "Analyzer-Ressourcen").
+  #
+  # K-100: no profile any more. The service checks first (--if-needed) and ends
+  # immediately when the language profile does not need the word list (everything except `de`)
+  # or it is already there; only in the third case does it fetch the packages. The second
+  # start therefore does nothing.
+  analyzer-resources:
+    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.0.0}
+    user: "0:0"
+    environment:
+      # The same language as the search service and the indexer: the profile decides whether
+      # the word list is needed.
+      - RCSEARCH_INDEX_LANGUAGE=${RCSEARCH_INDEX_LANGUAGE:-en}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        node scripts/fetch-analyzer-resources.mjs --if-needed
+        status=$$?
+        if [ "$$status" -eq 0 ]; then exit 0; fi
+        if [ "$$status" -ne 11 ]; then exit "$$status"; fi
+        apt-get update &&
+          apt-get install -y --no-install-recommends hyphen-de hunspell-de-de-frami &&
+          node scripts/fetch-analyzer-resources.mjs &&
+          # Only the generated directory, not the whole mount target: otherwise
+          # the root run chowns everything that lies in the installation's
+          # directory along with it.
+          chown -R 1000:1000 /app/opensearch/resources/de &&
+          ls -l /app/opensearch/resources/de
+    volumes:
+      - ./opensearch/resources:/app/opensearch/resources
+    restart: "no"
+
+volumes:
+  # The names are the installation's own (K-106): two installations on one
+  # machine must not share a data directory, and an installation from before
+  # K-106 keeps its old fixed names here so that its index and its settings stay
+  # where they are. `init` writes both values.
+  opensearch-data:
+    name: ${RCSEARCH_OPENSEARCH_VOLUME:?RCSEARCH_OPENSEARCH_VOLUME missing in .env (init names it after the installation)}
+  search-data:
+    name: ${RCSEARCH_SEARCH_VOLUME:?RCSEARCH_SEARCH_VOLUME missing in .env (init names it after the installation)}
+
+# Three networks: `default` carries the setup (search service ↔ OpenSearch), `rc` is
+# the network of the existing Rocket.Chat installation. There MongoDB and
+# Rocket.Chat answer to their service names; without this network the addresses from
+# .env do not fit. `extract` belongs only to the extractor and the indexer: so the service that
+# parses foreign files reaches neither the search service nor the database.
+# The operator names the Rocket.Chat network:
+#
+#   docker network ls | grep -i rocket
+#   # → e.g. rocketchat-docker_internal, then in .env:
+#   RCSEARCH_RC_NETWORK=rocketchat-docker_internal
+#
+# `default` and `extract` are named after the installation (<project>_default,
+# <project>_extract). Their address ranges are written by `init` too: the example
+# used to fix 10.99.97.0/24 and 10.99.96.0/24, and a second installation on the
+# same machine refused to start with "Pool overlaps with other one on this address
+# space". A fixed range still beats Docker's automatic choice on hosts where the
+# default pools are exhausted — it just may not be the same range twice.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${RCSEARCH_SUBNET_DEFAULT:?RCSEARCH_SUBNET_DEFAULT missing in .env (a free 10.99.x.0/24, init picks one)}
+  rc:
+    external: true
+    name: ${RCSEARCH_RC_NETWORK:?RCSEARCH_RC_NETWORK missing in .env (name of the network of the existing Rocket.Chat installation, see docker network ls)}
+  extract:
+    ipam:
+      config:
+        - subnet: ${RCSEARCH_SUBNET_EXTRACT:?RCSEARCH_SUBNET_EXTRACT missing in .env (a free 10.99.x.0/24, init picks one)}
+
+# ------------------------------------------------ Variant: build from source
+# Only inside a checkout of the repository (K-098). Set MRS_VERSION=local in
+# `.env` so that a local build is not mistaken for a release, then add the
+# `build:` lines - only those, the `image:` line of each service stays as it is -
+# to the three services that run MyRocketSearch code: rc-search,
+# rc-search-indexer and analyzer-resources.
+#
+#   rc-search:
+#     build:
+#       context: .
+#       dockerfile: Dockerfile
+#       args:
+#         # The image names its version in org.opencontainers.image.version
+#         # (K-108); the build argument carries the tag, `local` by default.
+#         MRS_VERSION: ${MRS_VERSION:-local}
+#
+# Then `docker compose build` compiles the image and `docker compose up -d`
+# starts it. Every service needs the block: the three share one image, and
+# without it Compose pulls the release for the one that lacks it. With `build:`
+# present, Compose tags the result as that service's `image:` - which is why
+# MRS_VERSION=local matters.
+
