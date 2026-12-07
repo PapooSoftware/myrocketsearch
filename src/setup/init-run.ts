@@ -12,7 +12,7 @@
 
 import { access, chmod, constants, lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { ANCHOR_HTML, applySetup, loaderScript, type SetupSetting } from "./apply.ts";
+import { ANCHOR_HTML, applySetup, loaderScript, mergeAnchor, mergeLoader, type SetupSetting } from "./apply.ts";
 import { fileBackupStore } from "./config.ts";
 import {
   applyEnvChanges,
@@ -622,10 +622,21 @@ async function readLauncherSettings(
 
 function settingsFit(values: Map<string, SetupSetting>): boolean {
   const target = setupTarget();
+  // The text fields count as in place when merging would not change them: the
+  // loader may stand behind the operator's own script, the anchor beside their
+  // home page (src/setup/apply.ts).
+  const text = (id: string): string | undefined => {
+    const setting = values.get(id);
+    return setting?.found === true && typeof setting.value === "string" ? setting.value : undefined;
+  };
+  const body = text("Layout_Home_Body");
+  const script = text("Custom_Script_Logged_In");
   return (
-    matches(values.get("Layout_Home_Body"), target.anchorHtml) &&
+    body !== undefined &&
+    mergeAnchor(body, target.anchorHtml) === body &&
     matches(values.get("Layout_Home_Custom_Block_Visible"), target.blockVisible) &&
-    matches(values.get("Custom_Script_Logged_In"), target.loaderScript)
+    script !== undefined &&
+    mergeLoader(script, target.loaderScript) === script
   );
 }
 

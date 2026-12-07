@@ -29,7 +29,7 @@ file from the release tag, and one command that fills in everything else:
 ```bash
 mkdir myrocketsearch && cd myrocketsearch
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.0/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.1/deploy/compose.example.yml -o compose.yml
 
 docker run --rm -it --network host \
   --user "$(id -u):$(id -g)" \
@@ -37,10 +37,10 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:1.0.0 init
+  ghcr.io/papoosoftware/myrocketsearch:1.0.1 init
 ```
 
-`v1.0.0` is the version in this repository (`CHANGELOG.md` lists the versions); the
+`v1.0.1` is the version in this repository (`CHANGELOG.md` lists the versions); the
 release you install carries its own tag — use the tag you install. Every command
 below runs in this directory, where Compose finds `compose.yml` and `.env` by
 itself.
@@ -91,7 +91,9 @@ The flags around the image have a reason:
   change stream opens,
 - it **writes** `Custom_Script_Logged_In`, `Layout_Home_Body` and
   `Layout_Home_Custom_Block_Visible` in Rocket.Chat and saves the values it found
-  before in `setup-backup.json` next to `.env` (mode 600),
+  before in `setup-backup.json` next to `.env` (mode 600). A script or home page
+  of your own stays: the loader call is appended behind your script (inside its
+  own function), the anchor beside your home page,
 - it takes the instance language from Rocket.Chat and proposes the index language
   (`RCSEARCH_INDEX_LANGUAGE`); a German instance also gets
   `RCSEARCH_UI_LANGUAGE=de`, while any other instance leaves the interface key
@@ -156,7 +158,7 @@ that belong to another installation, exactly as announced.
 
 `MRS_VERSION` in `.env` is the image tag; without it the compose file uses the
 release tag it was downloaded with, and `docker compose pull` fetches exactly that
-reference. It also takes a digest: `MRS_VERSION=1.0.0@sha256:…`
+reference. It also takes a digest: `MRS_VERSION=1.0.1@sha256:…`
 cannot move, not even if the tag is pushed again, and
 `docker image inspect --format '{{index .RepoDigests 0}}'` prints the digest of
 a pulled image.
@@ -196,7 +198,7 @@ It fetches `hyphen-de` and `hunspell-de-de-frami` from the distribution **once**
 and needs network for that; every later start exits immediately, and with any
 other language it does nothing at all (appendix A).
 
-`healthz` returns `{"ok":true,"opensearch":true,"mongo":true,"version":"1.0.0"}`
+`healthz` returns `{"ok":true,"opensearch":true,"mongo":true,"version":"1.0.1"}`
 and answers with 503 as soon as one of the two is unreachable. The field
 `version` names the running release, so an update is checkable without looking
 at the image.
@@ -206,9 +208,9 @@ used to be visible in the Dockerfile of a checkout and are now properties of a
 pulled artifact:
 
 ```bash
-docker image inspect ghcr.io/papoosoftware/myrocketsearch:1.0.0 \
+docker image inspect ghcr.io/papoosoftware/myrocketsearch:1.0.1 \
   --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Config.User}}'
-# → 1.0.0 node
+# → 1.0.1 node
 ```
 
 A locally built image (appendix B) names its version too: `local` unless
@@ -341,10 +343,10 @@ come from the same release tag:
 ```bash
 mkdir -p scripts
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.0/deploy/scripts/create-reader-user.sh \
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.1/deploy/scripts/create-reader-user.sh \
   -o scripts/create-reader-user.sh
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.0/deploy/scripts/verify-reader-user.js \
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.1/deploy/scripts/verify-reader-user.js \
   -o scripts/verify-reader-user.js
 ```
 
@@ -352,7 +354,7 @@ curl -fsSL --proto '=https' --proto-redir '=https' \
 
 ```bash
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.0/deploy/env.example -o .env
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.1/deploy/env.example -o .env
 chmod 600 .env
 openssl rand -base64 48          # → RCSEARCH_SECRET_KEY
 ```
@@ -428,6 +430,17 @@ credential is needed here too, because the way back writes settings:
 docker compose run --rm \
   -e RCSEARCH_SETUP_ADMIN -e RCSEARCH_SETUP_PASSWORD rc-search setup --restore
 ```
+
+`init` keeps its backup next to `.env` in the installation directory, not in
+`/data`. To undo what `init` set, hand that file to the run:
+
+```bash
+docker compose run --rm -v ./setup-backup.json:/data/setup-backup.json:ro \
+  -e RCSEARCH_SETUP_ADMIN -e RCSEARCH_SETUP_PASSWORD rc-search setup --restore
+```
+
+The way back removes only the loader call and the anchor; a script or home page
+of your own stays as it is now.
 
 **The analyzer word list (German only).** Only the German analyzer splits
 compound words, and it needs a word list for that. The one-shot service

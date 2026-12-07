@@ -30,6 +30,22 @@ A change that breaks one of these raises the major version. A change that
 requires a rebuild of the index is listed under **Reindex required** and raises
 at least the minor version.
 
+## [Unreleased]
+
+## [1.0.1] - 2026-12-07
+
+### Fixed
+
+- `init` and `setup` no longer replace a script or home page of the operator's
+  own. The loader call is appended behind an existing `Custom_Script_Logged_In`
+  (inside its own function, so its variable cannot clash), the anchor is added
+  beside an existing `Layout_Home_Body`. `setup --restore` removes only these two
+  parts again and keeps everything else, including changes made after the setup.
+  Before, a setup silently removed an existing script (it was only kept in
+  `setup-backup.json`).
+- The CI and release smoke tests start the image with `RCSEARCH_HOST=0.0.0.0`;
+  without it the check from the runner never reached the service.
+
 ## [1.0.0] - 2026-12-07
 
 First published release in the company repository

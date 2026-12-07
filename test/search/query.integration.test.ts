@@ -83,8 +83,11 @@ const docs: Doc[] = [
   // with many hits. Measured: with 60 filler messages the base gap is 0.02 and
   // the bonus (0.2 × gauss) turns the order; without filler material the gap
   // would be 0.137 and the test would prove nothing.
+  // The new message is dated relative to today: the gauss decays from "now", and
+  // a fixed date let the bonus sink below the gap once it was half a year old
+  // (the test turned red on 2026-12-07 without any code change).
   doc({ id: "tf-alt", msg: "Grenzprobe Grenzprobe", ts: "2020-06-01T10:00:00.000Z" }),
-  doc({ id: "tf-neu", msg: "Grenzprobe", ts: "2026-06-01T10:00:00.000Z" }),
+  doc({ id: "tf-neu", msg: "Grenzprobe", ts: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString() }),
   ...Array.from({ length: 60 }, (_unused, index) =>
     doc({ id: `grenz-fuell-${index}`, msg: `Grenzprobe Nummer ${index}`, ts: "2019-01-01T10:00:00.000Z" }),
   ),

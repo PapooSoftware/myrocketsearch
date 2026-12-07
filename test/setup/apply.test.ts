@@ -138,7 +138,90 @@ describe("applySetup", () => {
   });
 });
 
+describe("applySetup on an instance with its own content", () => {
+  const OWN_SCRIPT = "function toggleDarkMode() { var s = 1; }\naddDarkModeToggle();";
+  const OWN_BODY = "<p>Welcome to our chat</p>";
+
+  it("appends the loader to an existing script instead of replacing it", async () => {
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: OWN_SCRIPT, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script.startsWith(OWN_SCRIPT), "the operator's script stays in front, unchanged").toBe(true);
+    expect(script).toContain("'/rc-search/static/loader.js'");
+    // Inside its own function, so that its `var s` cannot overwrite a variable of
+    // the operator's script that shares the scope.
+    expect(script).toContain(`(function(){${loaderScript("/rc-search")}})();`);
+  });
+
+  it("appends the anchor to an existing home body instead of replacing it", async () => {
+    const client = new FakeRocketChat({ Layout_Home_Body: OWN_BODY, Custom_Script_Logged_In: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const body = client.values.get("Layout_Home_Body") as string;
+    expect(body.startsWith(OWN_BODY)).toBe(true);
+    expect(body).toContain(ANCHOR_HTML);
+  });
+
+  it("writes nothing on the second run over merged values", async () => {
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: OWN_SCRIPT, Layout_Home_Body: OWN_BODY });
+    await applySetup(run(client, new MemoryBackup()));
+    const writes = client.writes.length;
+
+    const second = await applySetup(run(client, new MemoryBackup()));
+
+    expect(client.writes.length).toBe(writes);
+    expect(second.changed).toEqual([]);
+  });
+
+  it("replaces only its own loader when the base path changes", async () => {
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: OWN_SCRIPT, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+    await applySetup({ ...run(client, new MemoryBackup()), target: { ...target, loaderScript: loaderScript("/search") } });
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script.startsWith(OWN_SCRIPT)).toBe(true);
+    expect(script).toContain("'/search/static/loader.js'");
+    expect(script).not.toContain("'/rc-search/static/loader.js'");
+  });
+
+  it("treats an anchor the operator already placed as present", async () => {
+    const placed = '<section><div id="rc-search-root" class="wide"></div></section>';
+    const client = new FakeRocketChat({ ...DELIVERY_STATE, Layout_Home_Body: placed });
+    await applySetup(run(client, new MemoryBackup()));
+
+    expect(client.values.get("Layout_Home_Body")).toBe(placed);
+  });
+});
+
 describe("restoreSetup", () => {
+  it("removes only its own part and keeps what the operator wrote, even after the setup", async () => {
+    const own = "addDarkModeToggle();";
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: own, Layout_Home_Body: "<p>Hi</p>" });
+    const backup = new MemoryBackup();
+    await applySetup(run(client, backup));
+    // The operator edits the script after the setup: the way back must not undo
+    // that by writing the old copy from the backup.
+    const edited = (client.values.get("Custom_Script_Logged_In") as string).replace(own, `${own}\nhighlightThreads();`);
+    client.values.set("Custom_Script_Logged_In", edited);
+
+    await restoreSetup({ client, backup });
+
+    expect(client.values.get("Custom_Script_Logged_In")).toBe(`${own}\nhighlightThreads();`);
+    expect(client.values.get("Layout_Home_Body")).toBe("<p>Hi</p>");
+  });
+
+  it("removes a loader the setup wrote into a setting that did not exist", async () => {
+    const backup = new MemoryBackup();
+    const client = new FakeRocketChat({});
+    await applySetup(run(client, backup));
+
+    await restoreSetup({ client, backup });
+
+    expect(client.values.get("Custom_Script_Logged_In")).toBe("");
+    expect(client.values.get("Layout_Home_Body")).toBe("");
+  });
+
   it("restores the backed-up values", async () => {
     const backup = new MemoryBackup();
     backup.backup = {
@@ -155,11 +238,14 @@ describe("restoreSetup", () => {
 
     const result = await restoreSetup({ client, backup });
 
+    // Set up by a version that replaced the values: nothing of the operator is
+    // left in the field, so the backed-up value is the way back.
     expect(client.values.get("Layout_Home_Body")).toBe("<div>origin</div>");
     expect(client.values.get("Layout_Home_Custom_Block_Visible")).toBe(false);
-    expect(client.writes.map((entry) => entry.id)).not.toContain("Custom_Script_Logged_In");
-    expect(result.restored.sort()).toEqual(["Layout_Home_Body", "Layout_Home_Custom_Block_Visible"]);
-    expect(result.untouched).toEqual(["Custom_Script_Logged_In"]);
+    // The script did not exist before; the loader the setup put there goes again.
+    expect(client.values.get("Custom_Script_Logged_In")).toBe("");
+    expect(result.restored.sort()).toEqual(["Custom_Script_Logged_In", "Layout_Home_Body", "Layout_Home_Custom_Block_Visible"]);
+    expect(result.untouched).toEqual([]);
   });
 
   it("refuses a backup from another instance", async () => {

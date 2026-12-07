@@ -238,6 +238,26 @@ describe("runInit, first run", () => {
 });
 
 describe("runInit, second run", () => {
+  it("counts a loader appended to the operator's script as in place", async () => {
+    await withDir(async (dir) => {
+      await runInit(deps({ dir }));
+      const before = await readFile(join(dir, ".env"), "utf8");
+      const session = new FakeSession({
+        Layout_Home_Body: '<p>Welcome</p>\n<div id="rc-search-root"></div>',
+        Layout_Home_Custom_Block_Visible: true,
+        Custom_Script_Logged_In:
+          "addDarkModeToggle();\n(function(){var s=document.createElement('script');s.src='/rc-search/static/loader.js';s.defer=true;document.head.appendChild(s);})();",
+      });
+
+      const result = await runInit(deps({ dir, io: fakeIo(), discover: undefined, openSession: async () => session }));
+
+      expect(session.writes).toEqual([]);
+      expect(result.changed).toEqual([]);
+      expect(await readFile(join(dir, ".env"), "utf8")).toBe(before);
+      expect(result.summary.join("\n")).toMatch(/entries already in place/);
+    });
+  });
+
   it("changes nothing and asks nothing when the installation is complete", async () => {
     await withDir(async (dir) => {
       await runInit(deps({ dir }));

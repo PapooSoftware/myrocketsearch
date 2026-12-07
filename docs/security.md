@@ -72,7 +72,10 @@ What that changes and what it does not:
 
 Two rules for operation follow:
 
-- `Custom_Script_Logged_In` belongs to the loader call only, no foreign code.
+- `Custom_Script_Logged_In` runs with every logged-in session. Setup appends the
+  loader call behind a script that is already there and changes nothing else in
+  it; whatever else stands in the field runs with the same rights, so review it
+  like code.
 - The administration area is bound to a Rocket.Chat role
   (`RCSEARCH_ADMIN_ROLES`, default `admin`); it is not a second login.
 

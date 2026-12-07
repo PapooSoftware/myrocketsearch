@@ -298,8 +298,8 @@ container:
 
 | Setting | Value |
 |---|---|
-| `Custom_Script_Logged_In` | the loader call to `/rc-search/static/loader.js` |
-| `Layout_Home_Body` | `<div id="rc-search-root"></div>` |
+| `Custom_Script_Logged_In` | the loader call to `/rc-search/static/loader.js`; appended behind a script that is already there |
+| `Layout_Home_Body` | `<div id="rc-search-root"></div>`; added beside a home page that is already there |
 | `Layout_Home_Custom_Block_Visible` | `true` |
 
 A second run writes only differing values. The backup is created on the first
@@ -315,11 +315,16 @@ docker compose run --rm -e RCSEARCH_SETUP_ADMIN -e RCSEARCH_SETUP_PASSWORD \
   rc-search setup --restore
 ```
 
-A setting that did not exist before the setup stays untouched on the way back
-and is reported as "untouched": this API cannot delete it, and a guessed value
-would be worse than the current one. The way back also checks that the backup
-belongs to the same instance — restoring onto another server would write foreign
-values.
+The way back takes only the setup's own part out of the two text fields: the
+loader line from `Custom_Script_Logged_In` and the anchor from
+`Layout_Home_Body`. Whatever else stands there — before or after the setup —
+stays. A field that holds nothing but the setup's part (written by a version that
+replaced the value) gets the backed-up value. The switch
+`Layout_Home_Custom_Block_Visible` goes back to its backed-up value; if it did not
+exist before, it stays as it is and is reported as "untouched": this API cannot
+delete it, and a guessed value would be worse than the current one. The way back
+also checks that the backup belongs to the same instance — restoring onto another
+server would write foreign values.
 
 The administrative password is needed for the write (Rocket.Chat confirms it with
 a code computed from the password) and appears in no message of the run. What
