@@ -34,13 +34,14 @@ import { RECONCILE_RUN_KEY, runReconcile, startReconcileSchedule } from "../inde
 import { runExtraction } from "../index/extract-run.ts";
 import { collectStatus } from "../index/status.ts";
 import { startStream } from "../index/stream.ts";
-import { ANCHOR_HTML, applySetup, loaderScript, restoreSetup } from "../setup/apply.ts";
+import { ANCHOR_HTML, applySetup, loaderScript, restoreSetup, type SetupClient } from "../setup/apply.ts";
 import { fileBackupStore, resolveSetupConfig } from "../setup/config.ts";
-import { dockerSocketRequest, listResources } from "../setup/init-docker.ts";
+import { dockerRestart, dockerSocketRequest, listResources } from "../setup/init-docker.ts";
 import { dockerDiscoveryFromSocket, runInit } from "../setup/init-run.ts";
 import { createClosedIo, createTerminalIo } from "../setup/prompt.ts";
 import { runDoctorLive } from "../setup/live.ts";
 import { loginAdmin, RocketChatSetupClient } from "../setup/rocketchat.ts";
+import { openSettingsStore } from "../setup/settings-db.ts";
 import { VERSION } from "../version.ts";
 
 function flag(argv: string[], name: string): string | undefined {
@@ -386,20 +387,37 @@ async function reported(work: () => Promise<void>): Promise<void> {
 
 async function setupCommand(argv: string[]): Promise<void> {
   const { settings, store } = openSettingsOnly();
+  let close: (() => Promise<void>) | undefined;
   try {
     const config = resolveSetupConfig(process.env, settings);
-    const session = await loginAdmin({ url: config.url, user: config.admin, password: config.password });
-    const client = new RocketChatSetupClient({ url: config.url, session, password: config.password });
+    let client: SetupClient;
+    if (config.mongoUrl !== undefined) {
+      // Rocket.Chat's own database, with the MongoDB administrator: no Rocket.Chat
+      // account, so an administrator with two-factor authentication is no obstacle.
+      const database = settings.mongo.db;
+      const db = await openSettingsStore({ url: config.mongoUrl, database });
+      client = db;
+      close = () => db.close();
+    } else {
+      const password = config.password ?? "";
+      const session = await loginAdmin({ url: config.url, user: config.admin ?? "", password });
+      client = new RocketChatSetupClient({ url: config.url, session, password });
+    }
     const backup = fileBackupStore(config.backupPath);
     const log = (line: string): void => void process.stdout.write(`  ${line}\n`);
+    const restartNote =
+      config.mongoUrl === undefined
+        ? ""
+        : "Rocket.Chat reads its settings on start: restart it now (e.g. `docker restart <rocket.chat container>`).\n";
 
-    section(`Setup ${config.url}`);
+    section(`Setup ${config.mongoUrl === undefined ? config.url : "through Rocket.Chat's database"}`);
     process.stdout.write(`  backup: ${config.backupPath}\n\n`);
     if (argv.includes("--restore")) {
       const result = await restoreSetup({ client, backup, url: config.url, log });
       process.stdout.write(
         `\n${result.restored.length} setting(s) restored, ${result.untouched.length} untouched.\n`,
       );
+      if (result.restored.length > 0) process.stdout.write(restartNote);
       return;
     }
     const result = await applySetup({
@@ -410,8 +428,10 @@ async function setupCommand(argv: string[]): Promise<void> {
       log,
     });
     process.stdout.write(`\n${result.changed.length} setting(s) set, ${result.unchanged.length} unchanged.\n`);
+    if (result.changed.length > 0) process.stdout.write(restartNote);
     process.stdout.write("Revert: npm run setup -- --restore\n");
   } finally {
+    await close?.();
     store.close();
   }
 }
@@ -451,7 +471,8 @@ async function initCommand(argv: string[]): Promise<void> {
   const dir = namedDir ?? "/out";
   const interactive = !argv.includes("--non-interactive") && process.stdin.isTTY === true;
   // The socket is optional: without it init asks for the addresses instead of
-  // discovering them (K-099). It is mounted read-only and only read.
+  // discovering them (K-099). Discovery only reads; the one write is the restart
+  // of the Rocket.Chat container after init changed its settings.
   const socketPath = process.env.RCSEARCH_INIT_DOCKER_SOCKET ?? "/var/run/docker.sock";
   const container = process.env.MRS_INIT_RC_CONTAINER?.trim();
   const request = existsSync(socketPath) ? dockerSocketRequest(socketPath) : undefined;
@@ -471,7 +492,9 @@ async function initCommand(argv: string[]): Promise<void> {
       version: VERSION,
       // K-106: the same socket lists the names this installation would occupy,
       // so a foreign container, volume or network stops the run before it writes.
-      ...(request === undefined ? {} : { discover, inspectResources: () => listResources(request) }),
+      ...(request === undefined
+        ? {}
+        : { discover, inspectResources: () => listResources(request), restartContainer: dockerRestart(socketPath) }),
       ...(name === undefined || name.trim().length === 0 ? {} : { name }),
       ...(namedDir === undefined ? { nameFromDirectory: false } : {}),
       ...(argv.includes("--overwrite") ? { overwrite: true } : {}),

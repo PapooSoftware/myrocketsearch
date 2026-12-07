@@ -32,6 +32,31 @@ at least the minor version.
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-08
+
+### Changed
+
+- `init` needs no Rocket.Chat account any more: it writes the three entries
+  directly in Rocket.Chat's database with the MongoDB administrator it asks for
+  anyway, and restarts the Rocket.Chat container once through the Docker socket
+  (Rocket.Chat reads its settings on start; about 15 seconds). An administrator
+  with two-factor authentication (TOTP or e-mail) blocked the REST path before:
+  Rocket.Chat asks for a code the run cannot give. A later run that changes
+  nothing restarts nothing. Without the socket `init` writes and names the
+  restart.
+- The self check reads Rocket.Chat's settings and its administrators with the
+  service's read-only account; `init` no longer creates a personal access token.
+  A token an earlier version wrote keeps working.
+- `rcsearch setup` and `setup --restore` take `RCSEARCH_SETUP_MONGO_URL` (the
+  MongoDB administrator) and then write through the database as well; the REST
+  path with `RCSEARCH_SETUP_ADMIN`/`RCSEARCH_SETUP_PASSWORD` stays for an
+  administrator without two-factor authentication.
+
+### Removed
+
+- `MRS_INIT_RC_ADMIN_USER` and `MRS_INIT_RC_ADMIN_PASSWORD`: `init` no longer
+  asks for a Rocket.Chat administrator.
+
 ## [1.0.1] - 2026-12-07
 
 ### Fixed

@@ -16,6 +16,7 @@ import type { Client as OpenSearchClient } from "@opensearch-project/opensearch"
 import { aliasHolders } from "../index/alias.ts";
 import { indexLanguage as builtLanguageOf } from "../index/mapping.ts";
 import { redactCredentials, runDoctor, type DoctorReport, type DoctorRocketChat } from "./doctor.ts";
+import type { SetupSetting } from "./apply.ts";
 import { resolveAdminAccess } from "./config.ts";
 import { loginAdmin, RocketChatSetupClient, type SetupFetch } from "./rocketchat.ts";
 
@@ -59,14 +60,48 @@ export function publicLoaderUrl(settings: Settings, env: NodeJS.ProcessEnv): str
  */
 export { redactCredentials };
 
+/** The part of a MongoDB database the self check reads; the read-only account suffices. */
+export interface DoctorDatabase {
+  collection(name: string): {
+    findOne(query: { _id: string }, options?: unknown): Promise<{ value?: unknown } | null>;
+    countDocuments(query: { roles: string; active: boolean }): Promise<number>;
+  };
+}
+
+/**
+ * Rocket.Chat's settings and its administrators, read from its database with the
+ * service's read-only account. `init` writes the entries there (no Rocket.Chat
+ * account, so an administrator with two-factor authentication is no obstacle);
+ * the self check reads them the same way.
+ */
+export function databaseDoctorAccess(db: DoctorDatabase): DoctorRocketChat {
+  return {
+    async getSetting(id: string): Promise<SetupSetting> {
+      const doc = await db.collection("rocketchat_settings").findOne({ _id: id }, { projection: { value: 1 } });
+      return doc === null ? { found: false } : { found: true, value: doc.value };
+    },
+    async me() {
+      try {
+        const admins = await db.collection("users").countDocuments({ roles: "admin", active: true });
+        return admins > 0
+          ? { ok: true, username: "read-only account", roles: [`admin (${admins} account${admins === 1 ? "" : "s"})`] }
+          : { ok: false, error: "the database holds no active account with the role admin" };
+      } catch (error) {
+        return { ok: false, error: redactCredentials((error as Error).message) };
+      }
+    },
+  };
+}
+
 async function connectRocketChat(
   settings: Settings,
   env: NodeJS.ProcessEnv,
   fetchImpl: SetupFetch | undefined,
+  mongo: MongoClient,
 ): Promise<{ rocketchat: DoctorRocketChat | null; error?: string }> {
   const access = resolveAdminAccess(env, settings);
-  // K-099: a personal access token from `init` is enough to read the settings the
-  // self check asks for; the administrative password is no longer kept in .env.
+  // K-099: a personal access token from an older `init` still reads the settings
+  // through Rocket.Chat; the administrative password is no longer kept in .env.
   if (access.userId !== undefined && access.token !== undefined) {
     return {
       rocketchat: new RocketChatSetupClient({
@@ -77,12 +112,9 @@ async function connectRocketChat(
     };
   }
   if (access.admin === undefined || access.password === undefined) {
-    return {
-      rocketchat: null,
-      error:
-        "neither RCSEARCH_SETUP_USER_ID/RCSEARCH_SETUP_TOKEN nor RCSEARCH_SETUP_ADMIN/RCSEARCH_SETUP_PASSWORD is set; " +
-        "the Rocket.Chat part of the setup cannot be checked (run init again, or `rcsearch setup`).",
-    };
+    // The normal case since `init` writes through the database: the service's own
+    // read-only account reads the settings, no Rocket.Chat account is involved.
+    return { rocketchat: databaseDoctorAccess(mongo.db(settings.mongo.db) as unknown as DoctorDatabase) };
   }
   try {
     const session = await loginAdmin({ url: access.url, user: access.admin, password: access.password, ...(fetchImpl ? { fetchImpl } : {}) });
@@ -108,7 +140,7 @@ export async function runDoctorLive(options: LiveDoctorOptions): Promise<DoctorR
   const fetchImpl = options.fetchImpl;
   let access: Awaited<ReturnType<typeof connectRocketChat>> | undefined;
   try {
-    access = await connectRocketChat(settings, env, fetchImpl);
+    access = await connectRocketChat(settings, env, fetchImpl, mongo);
     const loaderUrl = publicLoaderUrl(settings, env);
     const selfUrl = `${selfBaseUrl(settings)}/static/loader.js`;
 

@@ -17,9 +17,16 @@ import type { BackupStore, SetupBackup } from "./apply.ts";
 export interface SetupConfig {
   /** Address of Rocket.Chat that is written to. */
   url: string;
-  admin: string;
-  /** Plain-text password; only to compute the confirmation code. */
-  password: string;
+  /** Rocket.Chat administrator; only on the REST path. */
+  admin?: string;
+  /** Plain-text password; only to compute the confirmation code (REST path). */
+  password?: string;
+  /**
+   * MongoDB administrator (connection string): the settings are written in
+   * Rocket.Chat's database, no Rocket.Chat account is needed. Rocket.Chat reads
+   * them on start, so it has to be restarted afterwards.
+   */
+  mongoUrl?: string;
   /** Path prefix of the service, from `server.basePath`. */
   basePath: string;
   /** Address of the loader, as the browser sees it (for the check). */
@@ -73,12 +80,22 @@ export function resolveAdminAccess(env: NodeJS.ProcessEnv, settings: Settings): 
  */
 export function resolveSetupConfig(env: NodeJS.ProcessEnv, settings: Settings): SetupConfig {
   const url = (env.RCSEARCH_SETUP_URL ?? settings.rocketchat.url).replace(/\/+$/, "");
-  const admin = required(env, "RCSEARCH_SETUP_ADMIN", "Name the administrative account of the instance (e.g. RCSEARCH_SETUP_ADMIN=mrs-admin).");
-  const password = required(env, "RCSEARCH_SETUP_PASSWORD", "Name the password of the administrative account.");
   const basePath = settings.server.basePath;
   const loaderUrl = (env.RCSEARCH_LOADER_URL ?? `${new URL(url).origin}${basePath}/static/loader.js`).trim();
   const dataDir = env.RCSEARCH_DATA_DIR ?? "/data";
-  return { url, admin, password, basePath, loaderUrl, backupPath: join(dataDir, "setup-backup.json") };
+  const backupPath = join(dataDir, "setup-backup.json");
+  const mongoUrl = env.RCSEARCH_SETUP_MONGO_URL?.trim();
+  if (mongoUrl !== undefined && mongoUrl.length > 0) return { url, mongoUrl, basePath, loaderUrl, backupPath };
+  if (env.RCSEARCH_SETUP_ADMIN === undefined && env.RCSEARCH_SETUP_PASSWORD === undefined) {
+    throw new Error(
+      "Name the MongoDB administrator (RCSEARCH_SETUP_MONGO_URL=mongodb://<user>:<password>@<host>:27017/?authSource=admin; " +
+        "no Rocket.Chat account needed, restart Rocket.Chat afterwards) or a Rocket.Chat administrator " +
+        "(RCSEARCH_SETUP_ADMIN and RCSEARCH_SETUP_PASSWORD; fails for an account with two-factor authentication).",
+    );
+  }
+  const admin = required(env, "RCSEARCH_SETUP_ADMIN", "Name the administrative account of the instance (e.g. RCSEARCH_SETUP_ADMIN=mrs-admin).");
+  const password = required(env, "RCSEARCH_SETUP_PASSWORD", "Name the password of the administrative account.");
+  return { url, admin, password, basePath, loaderUrl, backupPath };
 }
 
 /**

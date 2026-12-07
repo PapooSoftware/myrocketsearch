@@ -5,32 +5,50 @@
  * Rocket.Chat installation, the name its containers answer to inside it, the
  * port it listens on and the parts of its MongoDB address.
  *
- * The socket is root-equivalent, so it stays optional and read-only: this module
- * only issues GET requests, the mount is `:ro`, and without the socket `init`
- * asks instead of guessing. Reach addresses and configuration addresses are kept
- * apart on purpose — the installation talks to `<service>:3000`, while a run on
- * the host's network reaches the container by its IP.
+ * The socket is root-equivalent, so it stays optional: discovery only issues GET
+ * requests, and the single write is the restart of the Rocket.Chat container
+ * after `init` changed its settings in the database (Rocket.Chat reads them on
+ * start). A `:ro` mount does not limit the API — the socket is a socket — which
+ * is why the write is this one call and nothing else. Without the socket `init`
+ * asks instead of guessing and names the restart. Reach addresses and
+ * configuration addresses are kept apart on purpose — the installation talks to
+ * `<service>:3000`, while a run on the host's network reaches the container by
+ * its IP.
  */
 
 import { request as httpRequest } from "node:http";
 import { internalRocketChatUrl, parseMongoUrl, type DockerResource, type MongoTarget } from "./init.ts";
 
-/** The one call shape this module needs from the Docker Engine API. */
+/** The one call shape discovery needs from the Docker Engine API. */
 export type DockerRequest = (path: string) => Promise<{ status: number; body: string }>;
+
+function socketCall(socketPath: string, method: "GET" | "POST", path: string, timeoutMs: number): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({ socketPath, path, method, headers: { host: "docker" } }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    request.on("error", reject);
+    request.setTimeout(timeoutMs, () => request.destroy(new Error(`the Docker socket did not answer within ${timeoutMs / 1000} s`)));
+    request.end();
+  });
+}
 
 /** The Engine API over the Unix socket; no CLI in the image, no extra package. */
 export function dockerSocketRequest(socketPath = "/var/run/docker.sock"): DockerRequest {
-  return (path: string) =>
-    new Promise((resolve, reject) => {
-      const request = httpRequest({ socketPath, path, method: "GET", headers: { host: "docker" } }, (response) => {
-        const chunks: Buffer[] = [];
-        response.on("data", (chunk: Buffer) => chunks.push(chunk));
-        response.on("end", () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
-      });
-      request.on("error", reject);
-      request.setTimeout(10_000, () => request.destroy(new Error("the Docker socket did not answer within 10 s")));
-      request.end();
-    });
+  return (path: string) => socketCall(socketPath, "GET", path, 10_000);
+}
+
+/**
+ * Restarts one container and returns when Docker reports it started again.
+ * Docker stops the container with a grace period of 30 s, then starts it.
+ */
+export function dockerRestart(socketPath = "/var/run/docker.sock"): (container: string) => Promise<void> {
+  return async (container: string) => {
+    const { status, body } = await socketCall(socketPath, "POST", `/containers/${encodeURIComponent(container)}/restart?t=30`, 90_000);
+    if (status !== 204) throw new Error(`Docker answered ${status} to the restart of ${container}: ${body.trim().slice(0, 200)}`);
+  };
 }
 
 interface ContainerSummary {
@@ -70,6 +88,8 @@ export interface DockerDiscovery {
   mongo: MongoTarget;
   /** Address the run uses to reach MongoDB (container IP), when it could be identified. */
   mongoReachHost?: string;
+  /** The Rocket.Chat container (id), for the restart after the settings changed. */
+  container: string;
   /** Notes for the summary: what was found and what was assumed. */
   notes: string[];
 }
@@ -196,6 +216,7 @@ export async function discoverInstallation(
     internalUrl: internalRocketChatUrl(serviceName, port),
     mongo,
     ...(mongoContainer === undefined ? {} : { mongoReachHost: mongoContainer.ip }),
+    container: candidate.Id,
     notes,
   };
 }

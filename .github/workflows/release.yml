@@ -157,9 +157,9 @@ jobs:
     needs: [version, test]
     runs-on: ubuntu-latest
     # Publishing is not the same authority as pushing a branch: this job holds
-    # the registry credential. The environment is where required reviewers and
-    # a deployment rule are attached (repository setting, not this file); it is
-    # named here so the job cannot be run around them.
+    # the registry credential. The environment `release` admits only `v*` tags
+    # (repository setting); who may create such a tag is limited by a tag ruleset
+    # to the repository admins. That is the gate - no manual approval per run.
     environment: release
     permissions:
       contents: read

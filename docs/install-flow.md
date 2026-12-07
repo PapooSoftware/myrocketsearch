@@ -51,10 +51,11 @@ flowchart LR
 **1. One command.** Fetch `compose.yml` from the release and run `init` from the
 image. It finds the network, MongoDB and the Rocket.Chat address, generates the
 secrets, creates the read-only user in the existing MongoDB and proves it (reads,
-no write, change stream), writes the three settings in Rocket.Chat with a
-credential it does not keep, and writes `.env` (mode 600). Ask once for the admin
-accounts; the password is not stored — a personal access token stays behind.
-Running it again changes only what differs and answers "nothing to change".
+no write, change stream), writes the three settings in Rocket.Chat's database
+with the MongoDB administrator it does not keep, restarts Rocket.Chat once so it
+serves them, and writes `.env` (mode 600). It asks once for the MongoDB
+administrator and needs no Rocket.Chat account. Running it again changes only
+what differs and answers "nothing to change".
 
 **2. Compose.** `deploy/compose.example.yml` holds
 the services `rc-search`, `rc-search-indexer` and `opensearch`; run it as its own
@@ -68,8 +69,8 @@ buffering off). The same host name is mandatory: only then can the loader read t
 login token and stay on the same origin.
 
 **4. First start.** `docker compose up -d` starts OpenSearch and the service; the
-entries in Rocket.Chat are already there, and the self check reads them through
-the personal access token that `init` left in `.env`.
+entries in Rocket.Chat are already there, and the self check reads them with the
+read-only account.
 
 **5. First index build.** The indexer builds the first index by itself when the
 alias points at none: create, fill, swap, with progress in its log

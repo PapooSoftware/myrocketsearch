@@ -24,11 +24,11 @@ then pull the image:
 
 ```bash
 cd myrocketsearch
-# 1. the files of the new release (replace 1.0.1 / v1.0.1 with the new tag)
+# 1. the files of the new release (replace 1.0.2 / v1.0.2 with the new tag)
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.1/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/compose.example.yml -o compose.yml
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.1/deploy/env.example -o env.example
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/env.example -o env.example
 
 # 2. keep the image that is running now, for a rollback - before MRS_VERSION in
 #    .env changes
@@ -51,7 +51,7 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:1.0.1 init
+  ghcr.io/papoosoftware/myrocketsearch:1.0.2 init
 
 # 5. switch
 docker compose pull
@@ -118,9 +118,9 @@ docker volume ls | grep -E 'mrs-opensearch-data|mrs-search-data'   # still there
 
 # 2. the files of the new release, as in the normal case
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.1/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/compose.example.yml -o compose.yml
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.1/deploy/env.example -o env.example
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/env.example -o env.example
 
 # 3. one init run: it keeps the name, pins the old volume names and keeps 8080
 docker run --rm -it --network host \
@@ -129,7 +129,7 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:1.0.1 init
+  ghcr.io/papoosoftware/myrocketsearch:1.0.2 init
 
 # 4. the new variables are in .env; set MRS_VERSION to the new tag
 grep -E 'COMPOSE_PROJECT_NAME|RCSEARCH_HOST_PORT|RCSEARCH_(OPENSEARCH|SEARCH)_VOLUME' .env
@@ -179,12 +179,19 @@ The setup moved out of Compose into the `init` command. After fetching
 the new `compose.yml`, run `init` once in the installation directory (the command
 is in `docs/install.md`, step 1). It
 
-- writes `RCSEARCH_SETUP_USER_ID`, `RCSEARCH_SETUP_TOKEN` and
-  `RCSEARCH_SETUP_TOKEN_URL`, removes `RCSEARCH_SETUP_ADMIN` and
-  `RCSEARCH_SETUP_PASSWORD` (unused since then — the administrative password no
-  longer belongs in `.env`),
-- checks the three Rocket.Chat entries and writes only what differs,
+- removes `RCSEARCH_SETUP_ADMIN` and `RCSEARCH_SETUP_PASSWORD` (the
+  administrative password no longer belongs in `.env`),
+- checks the three Rocket.Chat entries with the read-only account and writes only
+  what differs — through Rocket.Chat's database with the MongoDB administrator,
+  followed by one restart of Rocket.Chat,
 - leaves every generated secret alone.
+
+**From 1.0.0 or 1.0.1 to 1.0.2:** `init` no longer asks for a Rocket.Chat
+administrator and no longer creates a personal access token; the self check reads
+Rocket.Chat's settings from the database. A token an earlier `init` wrote
+(`RCSEARCH_SETUP_USER_ID`, `RCSEARCH_SETUP_TOKEN`, `RCSEARCH_SETUP_TOKEN_URL`)
+keeps working and is left alone; to drop it, empty the three values in `.env`
+and revoke the token under My Account → Security → Personal Access Tokens.
 
 Until that run, the six Rocket.Chat points of the self check stay red: the new
 `compose.yml` no longer passes an administrative password into the service.

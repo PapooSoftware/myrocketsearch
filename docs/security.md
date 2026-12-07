@@ -173,6 +173,15 @@ document in `mrs_verify_write_probe` is deleted by an administrative account.
 MongoDB should still stay in an internal network: the `read` role covers all messages, including those a
 requesting person may not see — filtering happens inside the search service.
 
+The setup is the one writer, and only of three settings: `init` (and
+`rcsearch setup` with `RCSEARCH_SETUP_MONGO_URL`) writes
+`Custom_Script_Logged_In`, `Layout_Home_Body` and
+`Layout_Home_Custom_Block_Visible` in `rocketchat_settings` with the MongoDB
+administrator the operator names for that run. The connection string is kept
+nowhere and appears in no message. Then `init` restarts the Rocket.Chat container
+through the Docker socket — the only write it makes there; discovery itself only
+reads. No Rocket.Chat account, password or personal access token is involved.
+
 ## OpenSearch
 
 The production example enables the security plugin but runs the REST layer

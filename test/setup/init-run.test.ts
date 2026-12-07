@@ -8,7 +8,8 @@ import { describe, expect, it } from "vitest";
 import { installationName, parseEnvFile, type DockerResource } from "../../src/setup/init.ts";
 import type { DockerDiscovery } from "../../src/setup/init-docker.ts";
 import type { ReaderProbe } from "../../src/setup/init-mongo.ts";
-import { describeChanges, runInit, type InitDeps, type InitIo, type RocketChatSession } from "../../src/setup/init-run.ts";
+import { describeChanges, runInit, type InitDeps, type InitIo } from "../../src/setup/init-run.ts";
+import type { SettingsStore } from "../../src/setup/settings-db.ts";
 import type { SetupSetting } from "../../src/setup/apply.ts";
 
 const discovery: DockerDiscovery = {
@@ -18,6 +19,7 @@ const discovery: DockerDiscovery = {
   internalUrl: "http://rocketchat:3000",
   mongo: { host: "mongo", port: 27017, database: "rocketchat", replicaSet: "rs0" },
   mongoReachHost: "172.18.0.4",
+  container: "rocketchat-1",
   notes: ["found via socket"],
 };
 
@@ -53,11 +55,10 @@ function fakeIo(answers: string[] = []): InitIo & { written: string[]; asked: st
   };
 }
 
-/** A Rocket.Chat that only knows the settings the test put into it. */
-class FakeSession implements RocketChatSession {
+/** Rocket.Chat's settings in its database, with only what the test put there. */
+class FakeSession implements SettingsStore {
   readonly values = new Map<string, unknown>();
   readonly writes: Array<{ id: string; value: unknown }> = [];
-  tokens = 0;
   closed = false;
 
   constructor(initial: Record<string, unknown> = {}) {
@@ -75,18 +76,13 @@ class FakeSession implements RocketChatSession {
     this.writes.push({ id, value });
   }
 
-  async createToken() {
-    this.tokens += 1;
-    return { userId: "u-admin", token: `pat-${this.tokens}` };
-  }
-
   async close(): Promise<void> {
     this.closed = true;
   }
 }
 
 function deps(overrides: Partial<InitDeps> & { dir: string }): InitDeps {
-  const io = fakeIo(["admin", "mongo-pw", "admin", "rc-pw"]);
+  const io = fakeIo(["admin", "mongo-pw"]);
   return {
     env: {},
     io,
@@ -99,7 +95,9 @@ function deps(overrides: Partial<InitDeps> & { dir: string }): InitDeps {
     verifyReader: async () => working,
     createReaderUser: async () => ({ created: true, line: "read-only account mrs_search created" }),
     replicaSetName: async () => "rs0",
-    openSession: async () => new FakeSession(),
+    openSettings: async () => new FakeSession(),
+    restartContainer: async () => undefined,
+    waitForRocketChat: async () => undefined,
     // No Docker socket and nothing listening: the test states its own collisions
     // and ports, so the defaults must not invent any.
     inspectResources: async () => [],
@@ -159,9 +157,6 @@ describe("runInit, first run", () => {
         "RCSEARCH_MONGO_DB",
         "RCSEARCH_RC_INTERNAL_URL",
         "RCSEARCH_SETUP_URL",
-        "RCSEARCH_SETUP_USER_ID",
-        "RCSEARCH_SETUP_TOKEN",
-        "RCSEARCH_SETUP_TOKEN_URL",
         "RCSEARCH_LOADER_URL",
         "RCSEARCH_SECRET_KEY",
         "OPENSEARCH_INITIAL_ADMIN_PASSWORD",
@@ -181,7 +176,8 @@ describe("runInit, first run", () => {
       expect(values.get("RCSEARCH_MONGO_URL")).toMatch(/^mongodb:\/\/mrs_search:[0-9a-f]+@mongo:27017\/rocketchat\?replicaSet=rs0&authSource=rocketchat$/);
       // The address the run writes to is not the one that ends up in .env.
       expect(values.get("RCSEARCH_SETUP_URL")).toBe("http://rocketchat:3000");
-      expect(values.get("RCSEARCH_SETUP_TOKEN")).toBe("pat-1");
+      // No Rocket.Chat credential at all: the self check reads the database.
+      expect(values.get("RCSEARCH_SETUP_TOKEN")).toBeUndefined();
       expect(values.get("RCSEARCH_SETUP_PASSWORD")).toBeUndefined();
     });
   });
@@ -198,7 +194,7 @@ describe("runInit, first run", () => {
   it("writes the three Rocket.Chat entries and reports the reader verdict", async () => {
     await withDir(async (dir) => {
       const session = new FakeSession();
-      const result = await runInit(deps({ dir, openSession: async () => session }));
+      const result = await runInit(deps({ dir, openSettings: async () => session }));
 
       expect(session.writes.map((write) => write.id)).toEqual([
         "Layout_Home_Body",
@@ -212,7 +208,7 @@ describe("runInit, first run", () => {
   it("takes the loader address and the index language from Rocket.Chat", async () => {
     await withDir(async (dir) => {
       const session = new FakeSession({ Site_Url: "https://chat.example.org/", Language: "de" });
-      const result = await runInit(deps({ dir, openSession: async () => session }));
+      const result = await runInit(deps({ dir, openSettings: async () => session }));
 
       const values = parseEnvFile(await readFile(join(dir, ".env"), "utf8"));
       expect(values.get("RCSEARCH_LOADER_URL")).toBe("https://chat.example.org/rc-search/static/loader.js");
@@ -249,7 +245,7 @@ describe("runInit, second run", () => {
           "addDarkModeToggle();\n(function(){var s=document.createElement('script');s.src='/rc-search/static/loader.js';s.defer=true;document.head.appendChild(s);})();",
       });
 
-      const result = await runInit(deps({ dir, io: fakeIo(), discover: undefined, openSession: async () => session }));
+      const result = await runInit(deps({ dir, io: fakeIo(), discover: undefined, openSettings: async () => session }));
 
       expect(session.writes).toEqual([]);
       expect(result.changed).toEqual([]);
@@ -272,7 +268,7 @@ describe("runInit, second run", () => {
           interactive: true,
           // The second run reads the addresses from .env and needs no question.
           discover: undefined,
-          openSession: async () => {
+          openSettings: async () => {
             for (const [id, value] of [
               ["Layout_Home_Body", '<div id="rc-search-root"></div>'],
               ["Layout_Home_Custom_Block_Visible", true],
@@ -296,7 +292,7 @@ describe("runInit, second run", () => {
     });
   });
 
-  it("keeps the generated secrets and the token it wrote the first time", async () => {
+  it("keeps the generated secrets it wrote the first time", async () => {
     await withDir(async (dir) => {
       await runInit(deps({ dir }));
       const first = parseEnvFile(await readFile(join(dir, ".env"), "utf8"));
@@ -306,7 +302,7 @@ describe("runInit, second run", () => {
           dir,
           discover: undefined,
           io: fakeIo(),
-          openSession: async () => new FakeSession({
+          openSettings: async () => new FakeSession({
             Layout_Home_Body: '<div id="rc-search-root"></div>',
             Layout_Home_Custom_Block_Visible: true,
             Custom_Script_Logged_In:
@@ -319,7 +315,6 @@ describe("runInit, second run", () => {
       expect(second.get("RCSEARCH_SECRET_KEY")).toBe(first.get("RCSEARCH_SECRET_KEY"));
       expect(second.get("OPENSEARCH_INITIAL_ADMIN_PASSWORD")).toBe(first.get("OPENSEARCH_INITIAL_ADMIN_PASSWORD"));
       expect(second.get("RCSEARCH_MONGO_URL")).toBe(first.get("RCSEARCH_MONGO_URL"));
-      expect(second.get("RCSEARCH_SETUP_TOKEN")).toBe(first.get("RCSEARCH_SETUP_TOKEN"));
     });
   });
 
@@ -355,7 +350,7 @@ describe("runInit, second run", () => {
       await writeFile(join(dir, ".env"), "RCSEARCH_UI_LANGUAGE=\n", { mode: 0o600 });
       const session = new FakeSession({ Site_Url: "https://chat.example.org/", Language: "de" });
 
-      await runInit(deps({ dir, openSession: async () => session }));
+      await runInit(deps({ dir, openSettings: async () => session }));
 
       const values = parseEnvFile(await readFile(join(dir, ".env"), "utf8"));
       expect(values.get("RCSEARCH_UI_LANGUAGE")).toBe("de");
@@ -382,15 +377,13 @@ describe("runInit, missing answers", () => {
           env: {
             MRS_INIT_MONGO_ADMIN_USER: "admin",
             MRS_INIT_MONGO_ADMIN_PASSWORD: "mongo-pw",
-            MRS_INIT_RC_ADMIN_USER: "mrs-admin",
-            MRS_INIT_RC_ADMIN_PASSWORD: "rc-pw",
           },
         }),
       );
 
       const values = parseEnvFile(await readFile(join(dir, ".env"), "utf8"));
       expect(result.changed.length).toBeGreaterThan(0);
-      expect(values.get("RCSEARCH_SETUP_USER_ID")).toBe("u-admin");
+      expect(values.get("RCSEARCH_MONGO_URL")).toMatch(/^mongodb:\/\/mrs_search:/);
     });
   });
 
@@ -406,8 +399,6 @@ describe("runInit, missing answers", () => {
             env: {
               MRS_INIT_MONGO_ADMIN_USER: "admin",
               MRS_INIT_MONGO_ADMIN_PASSWORD: "mongo-pw",
-              MRS_INIT_RC_ADMIN_USER: "admin",
-              MRS_INIT_RC_ADMIN_PASSWORD: "rc-pw",
             },
           }),
         ),
@@ -428,13 +419,11 @@ describe("runInit without a Docker socket", () => {
         "mongo:27017", // MongoDB as this run reaches it
         "admin",
         "mongo-pw",
-        "admin",
-        "rc-pw",
       ]);
 
       const result = await runInit(deps({ dir, io, discover: undefined }));
 
-      expect(io.asked.length).toBe(10);
+      expect(io.asked.length).toBe(8);
       const values = parseEnvFile(await readFile(join(dir, ".env"), "utf8"));
       expect(values.get("RCSEARCH_RC_NETWORK")).toBe("rocketchat_internal");
       expect(values.get("RCSEARCH_RC_INTERNAL_URL")).toBe("http://rocketchat:3000");
@@ -461,7 +450,6 @@ describe("runInit against an .env copied from the example", () => {
       const values = parseEnvFile(await readFile(join(dir, ".env"), "utf8"));
       expect(values.get("RCSEARCH_SECRET_KEY")).not.toBe("");
       expect(values.get("OPENSEARCH_INITIAL_ADMIN_PASSWORD")).not.toBe("");
-      expect(values.get("RCSEARCH_SETUP_TOKEN")).toBe("pat-1");
       expect(values.get("RCSEARCH_LOADER_URL")).toBe("http://127.0.0.1:13000/rc-search/static/loader.js");
       expect(result.changed.length).toBeGreaterThan(0);
     });
@@ -481,48 +469,6 @@ describe("runInit against an .env copied from the example", () => {
       expect(text).not.toContain("cleartext-pw");
       expect(text).not.toContain("RCSEARCH_SETUP_PASSWORD");
       expect(result.summary.join("\n")).toMatch(/removed RCSEARCH_SETUP_PASSWORD/);
-    });
-  });
-});
-
-describe("runInit with a revoked token", () => {
-  it("issues a new one instead of writing the dead value back", async () => {
-    await withDir(async (dir) => {
-      await runInit(deps({ dir }));
-      // The second run reads the token, Rocket.Chat answers 401.
-      let issued: FakeSession | undefined;
-      const result = await runInit(
-        deps({
-          dir,
-          discover: undefined,
-          io: fakeIo(["admin", "rc-pw"]),
-          // Only the token session answers 401; the password session writes.
-          openSession: async (credential) => {
-            if (credential.token !== undefined) {
-              const rejecting = new FakeSession();
-              rejecting.getSetting = async () => {
-                throw new Error("401 Unauthorized");
-              };
-              return rejecting;
-            }
-            const fresh = new FakeSession({
-              Layout_Home_Body: '<div id="rc-search-root"></div>',
-              Layout_Home_Custom_Block_Visible: true,
-              Custom_Script_Logged_In:
-                "var s=document.createElement('script');s.src='/rc-search/static/loader.js';s.defer=true;document.head.appendChild(s);",
-            });
-            // A new counter reading makes the newly issued value distinguishable.
-            fresh.tokens = 1;
-            issued = fresh;
-            return fresh;
-          },
-        }),
-      );
-
-      const values = parseEnvFile(await readFile(join(dir, ".env"), "utf8"));
-      expect(values.get("RCSEARCH_SETUP_TOKEN")).toBe("pat-2");
-      expect(issued?.tokens).toBe(2);
-      expect(result.summary.join("\n")).toMatch(/could not read the settings|issued for/);
     });
   });
 });
@@ -571,7 +517,7 @@ describe("runInit and an existing read-only account", () => {
       await runInit(
         deps({
           dir,
-          io: fakeIo(["admin", "mongo-pw", "admin", "rc-pw"]),
+          io: fakeIo(["admin", "mongo-pw"]),
           // The stored account no longer fits, at every address this run reaches:
           // the run that holds it repairs it.
           verifyReader: async () => (repaired ? working : { ...working, read: { ok: false, detail: "Authentication failed." } }),
@@ -627,7 +573,7 @@ describe("runInit with a host it cannot resolve", () => {
             created += 1;
             return { created: true, line: "should not happen" };
           },
-          openSession: async () => new FakeSession({
+          openSettings: async () => new FakeSession({
             Layout_Home_Body: '<div id="rc-search-root"></div>',
             Layout_Home_Custom_Block_Visible: true,
             Custom_Script_Logged_In:
@@ -673,7 +619,7 @@ describe("runInit with a host it cannot resolve", () => {
           io: fakeIo(),
           env: { MRS_INIT_MONGO_HOST: "172.18.0.4\u0007:abc" },
           verifyReader: async () => ({ unreachable: "getaddrinfo ENOTFOUND mongo" }),
-          openSession: async () => new FakeSession({
+          openSettings: async () => new FakeSession({
             Layout_Home_Body: '<div id="rc-search-root"></div>',
             Layout_Home_Custom_Block_Visible: true,
             Custom_Script_Logged_In:
@@ -716,7 +662,7 @@ describe("runInit with a host it cannot resolve", () => {
             created += 1;
             return { created: true, line: "should not happen" };
           },
-          openSession: async () => new FakeSession({
+          openSettings: async () => new FakeSession({
             Layout_Home_Body: '<div id="rc-search-root"></div>',
             Layout_Home_Custom_Block_Visible: true,
             Custom_Script_Logged_In:
@@ -741,7 +687,7 @@ describe("runInit with a host it cannot resolve", () => {
   it("prints the failing condition and stops when the account may write", async () => {
     await withDir(async (dir) => {
       await runInit(deps({ dir }));
-      const io = fakeIo(["admin", "mongo-pw", "admin", "rc-pw"]);
+      const io = fakeIo(["admin", "mongo-pw"]);
       let created = 0;
       await expect(
         runInit(
@@ -780,8 +726,6 @@ describe("runInit, installation name and port (K-106)", () => {
           env: {
             MRS_INIT_MONGO_ADMIN_USER: "admin",
             MRS_INIT_MONGO_ADMIN_PASSWORD: "mongo-pw",
-            MRS_INIT_RC_ADMIN_USER: "mrs-admin",
-            MRS_INIT_RC_ADMIN_PASSWORD: "rc-pw",
           },
         }),
       );
@@ -801,7 +745,7 @@ describe("runInit, installation name and port (K-106)", () => {
 
   it("asks for the name once and takes the answer", async () => {
     await withDir(async (dir) => {
-      const io = fakeIo(["chat-archiv", "admin", "mongo-pw", "admin", "rc-pw"]);
+      const io = fakeIo(["chat-archiv", "admin", "mongo-pw"]);
 
       const result = await runInit(deps({ dir, name: undefined, io }));
 
@@ -971,7 +915,7 @@ describe("runInit, installation name and port (K-106)", () => {
             { kind: "volume", name: "mrs-test_opensearch-data", project: "mrs-test" },
             { kind: "network", name: "mrs-test_default", project: "mrs-test", subnets: ["10.99.0.0/24"] },
           ],
-          openSession: async () => new FakeSession({
+          openSettings: async () => new FakeSession({
             Layout_Home_Body: '<div id="rc-search-root"></div>',
             Layout_Home_Custom_Block_Visible: true,
             Custom_Script_Logged_In:
@@ -1005,7 +949,7 @@ describe("runInit, installation name and port (K-106)", () => {
           // Nothing is free: probing again would have to fail, so a kept port
           // proves the run did not probe.
           portFree: async () => false,
-          openSession: async () => new FakeSession({
+          openSettings: async () => new FakeSession({
             Layout_Home_Body: '<div id="rc-search-root"></div>',
             Layout_Home_Custom_Block_Visible: true,
             Custom_Script_Logged_In:
@@ -1078,7 +1022,7 @@ describe("runInit, installation name and port (K-106)", () => {
           name: "test",
           discover: undefined,
           io: fakeIo(),
-          openSession: async () => new FakeSession({
+          openSettings: async () => new FakeSession({
             Layout_Home_Body: '<div id="rc-search-root"></div>',
             Layout_Home_Custom_Block_Visible: true,
             Custom_Script_Logged_In:
@@ -1117,8 +1061,6 @@ describe("runInit, installation name and port (K-106)", () => {
             env: {
               MRS_INIT_MONGO_ADMIN_USER: "admin",
               MRS_INIT_MONGO_ADMIN_PASSWORD: "mongo-pw",
-              MRS_INIT_RC_ADMIN_USER: "mrs-admin",
-              MRS_INIT_RC_ADMIN_PASSWORD: "rc-pw",
             },
           }),
         ),
@@ -1140,14 +1082,146 @@ describe("runInit, installation name and port (K-106)", () => {
             MRS_INIT_NAME: "chat-archiv",
             MRS_INIT_MONGO_ADMIN_USER: "admin",
             MRS_INIT_MONGO_ADMIN_PASSWORD: "mongo-pw",
-            MRS_INIT_RC_ADMIN_USER: "mrs-admin",
-            MRS_INIT_RC_ADMIN_PASSWORD: "rc-pw",
           },
         }),
       );
 
       expect(result.summary.join("\n")).toMatch(/installation name: mrs-chat-archiv/);
       expect(parseEnvFile(await readFile(join(dir, ".env"), "utf8")).get("COMPOSE_PROJECT_NAME")).toBe("mrs-chat-archiv");
+    });
+  });
+});
+
+describe("runInit writes Rocket.Chat's entries through MongoDB", () => {
+  const FITTING = {
+    Layout_Home_Body: '<div id="rc-search-root"></div>',
+    Layout_Home_Custom_Block_Visible: true,
+    Custom_Script_Logged_In:
+      "var s=document.createElement('script');s.src='/rc-search/static/loader.js';s.defer=true;document.head.appendChild(s);",
+  };
+
+  /** Records which connection each store was opened with. */
+  function recording(store: FakeSession) {
+    const opened: string[] = [];
+    return {
+      opened,
+      openSettings: async (options: { url: string; database: string }) => {
+        opened.push(options.url);
+        return store;
+      },
+    };
+  }
+
+  it("writes through the MongoDB administrator, restarts Rocket.Chat and asks for no Rocket.Chat account", async () => {
+    await withDir(async (dir) => {
+      const store = new FakeSession();
+      const { opened, openSettings } = recording(store);
+      const restarted: string[] = [];
+      const waited: string[] = [];
+      const io = fakeIo(["admin", "mongo-pw"]);
+
+      const result = await runInit(
+        deps({
+          dir,
+          io,
+          openSettings,
+          restartContainer: async (container) => {
+            restarted.push(container);
+          },
+          waitForRocketChat: async (url) => {
+            waited.push(url);
+          },
+        }),
+      );
+
+      expect(store.writes.map((write) => write.id)).toEqual(["Layout_Home_Body", "Layout_Home_Custom_Block_Visible", "Custom_Script_Logged_In"]);
+      // The entries are read through the read-only account and written through the
+      // administrator — both at the address the socket named.
+      expect(opened.some((url) => url.startsWith("mongodb://mrs_search:") && url.includes("@172.18.0.4:27017/"))).toBe(true);
+      expect(opened.some((url) => url.startsWith("mongodb://admin:") && url.includes("@172.18.0.4:27017/"))).toBe(true);
+      expect(restarted).toEqual(["rocketchat-1"]);
+      expect(waited).toEqual(["http://172.18.0.5:3000"]);
+      expect(io.asked.join("\n")).not.toMatch(/Rocket\.Chat account/);
+      const values = parseEnvFile(await readFile(join(dir, ".env"), "utf8"));
+      expect(values.get("RCSEARCH_SETUP_TOKEN")).toBeUndefined();
+      expect(values.get("RCSEARCH_SETUP_USER_ID")).toBeUndefined();
+      expect(result.summary.join("\n")).toMatch(/Rocket\.Chat restarted/);
+    });
+  });
+
+  it("reads through the read-only account, asks nothing and restarts nothing when the entries are in place", async () => {
+    await withDir(async (dir) => {
+      await runInit(deps({ dir, openSettings: async () => new FakeSession(), restartContainer: async () => undefined, waitForRocketChat: async () => undefined }));
+      const store = new FakeSession(FITTING);
+      const { opened, openSettings } = recording(store);
+      const restarted: string[] = [];
+      const io = fakeIo();
+
+      const result = await runInit(
+        deps({ dir, io, openSettings, restartContainer: async (container) => void restarted.push(container), waitForRocketChat: async () => undefined }),
+      );
+
+      expect(io.asked).toEqual([]);
+      expect(store.writes).toEqual([]);
+      expect(restarted).toEqual([]);
+      expect(opened.every((url) => url.startsWith("mongodb://mrs_search:"))).toBe(true);
+      expect(result.summary.join("\n")).toMatch(/entries already in place/);
+    });
+  });
+
+  it("asks for the MongoDB administrator only when an entry differs on a later run", async () => {
+    await withDir(async (dir) => {
+      await runInit(deps({ dir, openSettings: async () => new FakeSession(), restartContainer: async () => undefined, waitForRocketChat: async () => undefined }));
+      const store = new FakeSession({ ...FITTING, Layout_Home_Custom_Block_Visible: false });
+      const { opened, openSettings } = recording(store);
+      const restarted: string[] = [];
+      const io = fakeIo(["admin", "mongo-pw"]);
+
+      await runInit(deps({ dir, io, openSettings, restartContainer: async (container) => void restarted.push(container), waitForRocketChat: async () => undefined }));
+
+      expect(io.asked.join("\n")).toMatch(/MongoDB administrative account/);
+      expect(store.writes.map((write) => write.id)).toEqual(["Layout_Home_Custom_Block_Visible"]);
+      expect(opened.some((url) => url.startsWith("mongodb://admin:"))).toBe(true);
+      expect(restarted).toEqual(["rocketchat-1"]);
+    });
+  });
+
+  it("names the restart instead of doing it when no Docker socket is mounted", async () => {
+    await withDir(async (dir) => {
+      const store = new FakeSession();
+      const result = await runInit(
+        deps({
+          dir,
+          discover: undefined,
+          io: fakeIo(["admin", "mongo-pw", "http://172.18.0.5:3000", "rocketchat_internal", "rocketchat", "rs0", "http://rocketchat:3000", "172.18.0.4:27017"]),
+          openSettings: async () => store,
+          waitForRocketChat: async () => undefined,
+        }),
+      );
+
+      expect(store.writes.length).toBe(3);
+      expect(result.summary.join("\n")).toMatch(/restart Rocket\.Chat now/);
+    });
+  });
+
+  it("keeps the written entries and says so when the restart fails", async () => {
+    await withDir(async (dir) => {
+      const store = new FakeSession();
+      const result = await runInit(
+        deps({
+          dir,
+          io: fakeIo(["admin", "mongo-pw"]),
+          openSettings: async () => store,
+          restartContainer: async () => {
+            throw new Error("permission denied on the Docker socket");
+          },
+          waitForRocketChat: async () => undefined,
+        }),
+      );
+
+      expect(store.writes.length).toBe(3);
+      expect(result.summary.join("\n")).toMatch(/restart of Rocket\.Chat failed \(permission denied on the Docker socket\).*restart Rocket\.Chat now/s);
+      expect(parseEnvFile(await readFile(join(dir, ".env"), "utf8")).get("RCSEARCH_MONGO_URL")).toBeTruthy();
     });
   });
 });

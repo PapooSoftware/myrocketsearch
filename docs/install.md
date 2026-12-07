@@ -29,7 +29,7 @@ file from the release tag, and one command that fills in everything else:
 ```bash
 mkdir myrocketsearch && cd myrocketsearch
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.1/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/compose.example.yml -o compose.yml
 
 docker run --rm -it --network host \
   --user "$(id -u):$(id -g)" \
@@ -37,10 +37,10 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:1.0.1 init
+  ghcr.io/papoosoftware/myrocketsearch:1.0.2 init
 ```
 
-`v1.0.1` is the version in this repository (`CHANGELOG.md` lists the versions); the
+`v1.0.2` is the version in this repository (`CHANGELOG.md` lists the versions); the
 release you install carries its own tag — use the tag you install. Every command
 below runs in this directory, where Compose finds `compose.yml` and `.env` by
 itself.
@@ -56,7 +56,9 @@ The flags around the image have a reason:
 - `--user` and `--group-add` give the run the identity of the operator and the
   group of the Docker socket. The image itself runs as `node`, and the socket is
   `root:docker 660` — without both, `.env` belongs to another user afterwards,
-  and discovery fails with `EACCES`.
+  and discovery fails with `EACCES`. The socket is root-equivalent: `:ro` does not
+  limit the Docker API. `init` only reads through it, with one exception — the
+  restart of the Rocket.Chat container after it changed its settings.
 - `-e MRS_INIT_NAME` names the installation after the directory. Inside the
   container the directory is only the mount point `/out`, so the run cannot derive
   the name itself; `--name` and the answer to the question do the same. The name
@@ -90,10 +92,14 @@ The flags around the image have a reason:
   proves the three conditions: it reads, a write is refused with code 13, and a
   change stream opens,
 - it **writes** `Custom_Script_Logged_In`, `Layout_Home_Body` and
-  `Layout_Home_Custom_Block_Visible` in Rocket.Chat and saves the values it found
-  before in `setup-backup.json` next to `.env` (mode 600). A script or home page
-  of your own stays: the loader call is appended behind your script (inside its
-  own function), the anchor beside your home page,
+  `Layout_Home_Custom_Block_Visible` — directly in Rocket.Chat's database, with
+  the MongoDB administrator — and saves the values it found before in
+  `setup-backup.json` next to `.env` (mode 600). A script or home page of your own
+  stays: the loader call is appended behind your script (inside its own
+  function), the anchor beside your home page. Only when it wrote something does
+  it **restart** the Rocket.Chat container through the Docker socket — Rocket.Chat
+  reads its settings on start, so it is unreachable for about 15 seconds, once;
+  without the socket it tells you to restart it,
 - it takes the instance language from Rocket.Chat and proposes the index language
   (`RCSEARCH_INDEX_LANGUAGE`); a German instance also gets
   `RCSEARCH_UI_LANGUAGE=de`, while any other instance leaves the interface key
@@ -101,16 +107,10 @@ The flags around the image have a reason:
   the loader address from Rocket.Chat's `Site_Url`,
 - it writes `.env` with mode 600 and prints what it found, created and wrote.
 
-It asks **once** for the administrative account of MongoDB and of Rocket.Chat and
-keeps neither. What the self check needs afterwards is a **personal access token**
-of the Rocket.Chat administrator, which `init` creates and stores in `.env`
-(`RCSEARCH_SETUP_USER_ID`, `RCSEARCH_SETUP_TOKEN`, along with the address it was
-issued for). A personal access token acts with the full rights of its account —
-treat `.env` as an administrative credential, keep it at mode 600, and revoke the
-token under My Account → Security → Personal Access Tokens when it is not wanted;
-`init` issues a new one on its next run. A dedicated account with only the
-`view-privileged-setting` permission would make it narrower, at the price of a
-second Rocket.Chat account.
+It asks **once** for the administrative account of MongoDB and keeps it nowhere.
+It needs **no Rocket.Chat account**: no administrator, no password, no token —
+so an administrator with two-factor authentication is no obstacle. The self check
+afterwards reads the settings with the read-only account.
 
 **Run it again** whenever something changes: it changes only what is missing or
 differs, and a complete installation answers "nothing to change" without asking
@@ -147,8 +147,7 @@ the environment, and a missing one is named:
 | `MRS_INIT_RC_INTERNAL_URL` | Rocket.Chat inside that network, e.g. `http://rocketchat:3000` |
 | `MRS_INIT_MONGO_HOST` | MongoDB as this run reaches it (`host:port`) |
 | `MRS_INIT_MONGO_DB`, `MRS_INIT_MONGO_REPLICA_SET` | database and replica set name |
-| `MRS_INIT_MONGO_ADMIN_USER`, `MRS_INIT_MONGO_ADMIN_PASSWORD` | administrative MongoDB account (`admin` if unset) |
-| `MRS_INIT_RC_ADMIN_USER`, `MRS_INIT_RC_ADMIN_PASSWORD` | Rocket.Chat administrator |
+| `MRS_INIT_MONGO_ADMIN_USER`, `MRS_INIT_MONGO_ADMIN_PASSWORD` | administrative MongoDB account (`admin` if unset); it creates the read-only account and writes Rocket.Chat's three entries |
 | `MRS_INIT_RC_CONTAINER` | the Rocket.Chat container's name, when more than one is running (discovery refuses to guess) |
 
 Passwords belong in a file, not on the command line (`--env-file answers.env`,
@@ -158,7 +157,7 @@ that belong to another installation, exactly as announced.
 
 `MRS_VERSION` in `.env` is the image tag; without it the compose file uses the
 release tag it was downloaded with, and `docker compose pull` fetches exactly that
-reference. It also takes a digest: `MRS_VERSION=1.0.1@sha256:…`
+reference. It also takes a digest: `MRS_VERSION=1.0.2@sha256:…`
 cannot move, not even if the tag is pushed again, and
 `docker image inspect --format '{{index .RepoDigests 0}}'` prints the digest of
 a pulled image.
@@ -198,7 +197,7 @@ It fetches `hyphen-de` and `hunspell-de-de-frami` from the distribution **once**
 and needs network for that; every later start exits immediately, and with any
 other language it does nothing at all (appendix A).
 
-`healthz` returns `{"ok":true,"opensearch":true,"mongo":true,"version":"1.0.1"}`
+`healthz` returns `{"ok":true,"opensearch":true,"mongo":true,"version":"1.0.2"}`
 and answers with 503 as soon as one of the two is unreachable. The field
 `version` names the running release, so an update is checkable without looking
 at the image.
@@ -208,9 +207,9 @@ used to be visible in the Dockerfile of a checkout and are now properties of a
 pulled artifact:
 
 ```bash
-docker image inspect ghcr.io/papoosoftware/myrocketsearch:1.0.1 \
+docker image inspect ghcr.io/papoosoftware/myrocketsearch:1.0.2 \
   --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Config.User}}'
-# → 1.0.1 node
+# → 1.0.2 node
 ```
 
 A locally built image (appendix B) names its version too: `local` unless
@@ -331,7 +330,8 @@ through `.env` or Compose; a write through the API
 | search field in the main area stays empty | `Layout_Home_Custom_Block_Visible` is `false` or `#rc-search-root` is missing from `Layout_Home_Body`; run `init` again |
 | status card: "Loader script written to Rocket.Chat" is red | `init` never ran, or ran against another instance; the hint next to the item names the expected path |
 | status card: "Site URL matches the address of access" is red | `RCSEARCH_LOADER_URL` names a different host than Rocket.Chat's `Site_Url`; both must be the name the browser loads them under |
-| the six Rocket.Chat points are red after revoking the token | `init` issues a new personal access token on its next run |
+| the Rocket.Chat points are red although `init` wrote the entries | Rocket.Chat was not restarted (no socket, or the restart failed — `init` says so); `docker restart <rocket.chat container>` |
+| the loader does not load right after `init` | Rocket.Chat serves its settings from memory and reads them on start; `init` restarts it when it changed them — without the socket, restart it yourself |
 | agent answer arrives only at the end | response buffering in the proxy; see `deploy/proxy/*.md`, section on the event stream |
 
 ## Appendix A: the manual path
@@ -343,10 +343,10 @@ come from the same release tag:
 ```bash
 mkdir -p scripts
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.1/deploy/scripts/create-reader-user.sh \
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/scripts/create-reader-user.sh \
   -o scripts/create-reader-user.sh
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.1/deploy/scripts/verify-reader-user.js \
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/scripts/verify-reader-user.js \
   -o scripts/verify-reader-user.js
 ```
 
@@ -354,7 +354,7 @@ curl -fsSL --proto '=https' --proto-redir '=https' \
 
 ```bash
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.1/deploy/env.example -o .env
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/env.example -o .env
 chmod 600 .env
 openssl rand -base64 48          # → RCSEARCH_SECRET_KEY
 ```
@@ -414,21 +414,26 @@ command); only that detail is shortened here. Exit code 0 means all three
 conditions hold. A `FAIL` line names the condition that does not, and the script
 ends with exit code 1.
 
-**The three Rocket.Chat entries** are written by the `setup` subcommand:
+**The three Rocket.Chat entries** are written by the `setup` subcommand — through
+Rocket.Chat's database with the MongoDB administrator (no Rocket.Chat account, so
+two-factor authentication is no obstacle), and Rocket.Chat is restarted
+afterwards because it reads its settings on start. The connection string carries
+the password; put it in a file of mode 600 and export it from there (quote the
+value — it contains `&`), not on the command line:
 
 ```bash
-docker compose run --rm \
-  -e RCSEARCH_SETUP_ADMIN -e RCSEARCH_SETUP_PASSWORD rc-search setup
+# admin.env: RCSEARCH_SETUP_MONGO_URL='mongodb://<admin>:<password>@<mongo host>:27017/?authSource=admin&directConnection=true'
+set -a; . ./admin.env; set +a
+docker compose run --rm -e RCSEARCH_SETUP_MONGO_URL rc-search setup
+docker restart <rocket.chat container>
 ```
 
-`RCSEARCH_SETUP_URL` (default: the internal address) and the password belong in
-that one run; it saves the values it found in `setup-backup.json` **in the
-container's `/data`**, and a second run writes only what differs. Undo — the
-credential is needed here too, because the way back writes settings:
+It saves the values it found in `setup-backup.json` **in the container's
+`/data`**, and a second run writes only what differs. Undo:
 
 ```bash
-docker compose run --rm \
-  -e RCSEARCH_SETUP_ADMIN -e RCSEARCH_SETUP_PASSWORD rc-search setup --restore
+docker compose run --rm -e RCSEARCH_SETUP_MONGO_URL rc-search setup --restore
+docker restart <rocket.chat container>
 ```
 
 `init` keeps its backup next to `.env` in the installation directory, not in
@@ -436,11 +441,16 @@ docker compose run --rm \
 
 ```bash
 docker compose run --rm -v ./setup-backup.json:/data/setup-backup.json:ro \
-  -e RCSEARCH_SETUP_ADMIN -e RCSEARCH_SETUP_PASSWORD rc-search setup --restore
+  -e RCSEARCH_SETUP_MONGO_URL rc-search setup --restore
+docker restart <rocket.chat container>
 ```
 
 The way back removes only the loader call and the anchor; a script or home page
-of your own stays as it is now.
+of your own stays as it is now. A Rocket.Chat administrator **without**
+two-factor authentication can take the REST way instead
+(`-e RCSEARCH_SETUP_ADMIN -e RCSEARCH_SETUP_PASSWORD`, `RCSEARCH_SETUP_URL`
+defaults to the internal address); Rocket.Chat then serves the change without a
+restart.
 
 **The analyzer word list (German only).** Only the German analyzer splits
 compound words, and it needs a word list for that. The one-shot service

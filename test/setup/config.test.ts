@@ -47,6 +47,21 @@ describe("resolveSetupConfig", () => {
     expect(() => resolveSetupConfig({ RCSEARCH_SETUP_PASSWORD: "b" }, settings)).toThrow(/RCSEARCH_SETUP_ADMIN/);
     expect(() => resolveSetupConfig({ RCSEARCH_SETUP_ADMIN: "a" }, settings)).toThrow(/RCSEARCH_SETUP_PASSWORD/);
   });
+
+  it("writes through the database when a MongoDB administrator is named, and needs no Rocket.Chat account then", () => {
+    const config = resolveSetupConfig(
+      { RCSEARCH_SETUP_MONGO_URL: "mongodb://root:pw@rocketchat-db:27017/?authSource=admin", RCSEARCH_DATA_DIR: ".yesmem/tmp/setup" },
+      settings,
+    );
+
+    expect(config.mongoUrl).toBe("mongodb://root:pw@rocketchat-db:27017/?authSource=admin");
+    expect(config.admin).toBeUndefined();
+    expect(config.password).toBeUndefined();
+  });
+
+  it("names both ways when neither is given", () => {
+    expect(() => resolveSetupConfig({}, settings)).toThrow(/RCSEARCH_SETUP_MONGO_URL.*RCSEARCH_SETUP_ADMIN|RCSEARCH_SETUP_ADMIN.*RCSEARCH_SETUP_MONGO_URL/s);
+  });
 });
 
 describe("fileBackupStore", () => {

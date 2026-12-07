@@ -326,12 +326,15 @@ delete it, and a guessed value would be worse than the current one. The way back
 also checks that the backup belongs to the same instance — restoring onto another
 server would write foreign values.
 
-The administrative password is needed for the write (Rocket.Chat confirms it with
-a code computed from the password) and appears in no message of the run. What
-stays in `.env` is the personal access token `init` created
-(`RCSEARCH_SETUP_USER_ID`, `RCSEARCH_SETUP_TOKEN`); it only reads, can be revoked
-under My Account → Security → Personal Access Tokens, and `init` issues a new one
-on its next run.
+The setup writes through Rocket.Chat's database with the MongoDB administrator
+(`RCSEARCH_SETUP_MONGO_URL`) and needs no Rocket.Chat account; Rocket.Chat reads
+its settings on start, so it is restarted afterwards (`init` does that itself
+through the Docker socket). The connection string appears in no message of the
+run. The self check reads the settings with the service's read-only account; no
+Rocket.Chat credential stays in `.env`. An installation from before 1.0.2 may
+still carry a personal access token (`RCSEARCH_SETUP_USER_ID`,
+`RCSEARCH_SETUP_TOKEN`); empty both and revoke it under My Account → Security →
+Personal Access Tokens.
 
 ## Upgrading
 

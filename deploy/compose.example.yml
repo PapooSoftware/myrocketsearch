@@ -94,13 +94,15 @@ services:
 
   # ------------------------------------------------------------ Search service
   # The three Rocket.Chat entries (loader script, anchor in the home area, its
-  # visibility) are written by `init` (K-099) before the first start, together
-  # with `.env`; the service therefore waits on nothing but OpenSearch. That run
-  # also leaves a personal access token behind, so the self check reads the
-  # settings without the administrative password (a token carries the rights of
-  # its account — `.env` is an administrative credential). `rcsearch setup`
-  # remains available for a manual run inside this container
-  # (`docker compose run --rm -e RCSEARCH_SETUP_ADMIN -e RCSEARCH_SETUP_PASSWORD rc-search setup`).
+  # visibility) are written by `init` before the first start, together with
+  # `.env` — directly in Rocket.Chat's database with the MongoDB administrator,
+  # followed by one restart of Rocket.Chat (it reads its settings on start). No
+  # Rocket.Chat account is involved, so two-factor authentication is no obstacle;
+  # the self check reads the settings with the read-only account. The service
+  # therefore waits on nothing but OpenSearch. `rcsearch setup` remains available
+  # for a manual run inside this container
+  # (`docker compose run --rm -e RCSEARCH_SETUP_MONGO_URL rc-search setup`, see
+  # docs/install.md).
   #
   # Provides the interface, the loader and the search endpoint. To the outside only via
   # the reverse proxy under /rc-search/; the published address below is
@@ -108,7 +110,7 @@ services:
   # If the proxy runs in a compose network of its own, the `networks` block
   # further below is the right way — then remove `ports`.
   rc-search:
-    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.0.1}
+    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.0.2}
     depends_on:
       opensearch:
         condition: service_healthy
@@ -154,12 +156,12 @@ services:
       # endpoint stays closed, then only the token stored in the administration
       # counts. If set, the variable locks the field in the administration.
       - RCSEARCH_METRICS_TOKEN=${RCSEARCH_METRICS_TOKEN:-}
-      # Self-check (K-037, K-099). `init` leaves a personal
-      # access key of the administration account behind; with it the check reads the
-      # Rocket.Chat settings without a password standing in this file.
-      # If the values are missing, the six points on Rocket.Chat are red, with a hint;
-      # the service runs anyway. The key is revoked in Rocket.Chat
-      # under My Account → Security → Personal Access Tokens.
+      # Self-check (K-037). It reads Rocket.Chat's settings with the read-only
+      # account from the database; no Rocket.Chat credential stands in this file.
+      # An installation from before 1.0.2 may still carry a personal access token
+      # (RCSEARCH_SETUP_USER_ID, RCSEARCH_SETUP_TOKEN); the check then reads
+      # through Rocket.Chat, and the token can be revoked under My Account →
+      # Security → Personal Access Tokens once the two lines are removed from .env.
       # RCSEARCH_LOADER_URL is the address under which the browser sees the
       # loader — from it the comparison with Rocket.Chat's Site_Url is built.
       - RCSEARCH_SETUP_URL=${RCSEARCH_SETUP_URL:-}
@@ -197,7 +199,7 @@ services:
   # index. The same image, the same data directory (resume token), a different
   # command.
   rc-search-indexer:
-    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.0.1}
+    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.0.2}
     depends_on:
       rc-search:
         condition: service_started
@@ -301,7 +303,7 @@ services:
   # or it is already there; only in the third case does it fetch the packages. The second
   # start therefore does nothing.
   analyzer-resources:
-    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.0.1}
+    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.0.2}
     user: "0:0"
     environment:
       # The same language as the search service and the indexer: the profile decides whether

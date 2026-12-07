@@ -55,32 +55,18 @@ import {
   verifyReader,
   type ReaderProbe,
 } from "./init-mongo.ts";
-import { createPersonalAccessToken, loginAdmin, RocketChatSetupClient, type CreatedToken } from "./rocketchat.ts";
+import { openSettingsStore, type SettingsStore } from "./settings-db.ts";
 
 const BASE_PATH = "/rc-search";
 const READER_USER = "mrs_search";
+/** How long the run waits for Rocket.Chat to answer again after its restart. */
+const RESTART_WAIT_MS = 180_000;
 
 /** The terminal, as far as `init` needs it. */
 export interface InitIo {
   write(line: string): void;
   ask(question: string): Promise<string>;
   askSecret(question: string): Promise<string>;
-}
-
-/** The Rocket.Chat calls of this run; `close` must not revoke a personal token. */
-export interface RocketChatSession {
-  getSetting(id: string): Promise<SetupSetting>;
-  setSetting(id: string, value: unknown): Promise<void>;
-  createToken(): Promise<CreatedToken>;
-  close(): Promise<void>;
-}
-
-export interface SessionCredential {
-  url: string;
-  userId?: string;
-  token?: string;
-  admin?: string;
-  password?: string;
 }
 
 export interface InitDeps {
@@ -118,7 +104,12 @@ export interface InitDeps {
     line: string;
   }>;
   replicaSetName?: (adminUrl: string) => Promise<string | undefined>;
-  openSession?: (credential: SessionCredential) => Promise<RocketChatSession>;
+  /** Rocket.Chat's settings in its database: read with the reader, written with the administrator. */
+  openSettings?: (options: { url: string; database: string }) => Promise<SettingsStore>;
+  /** Restarts the Rocket.Chat container; `undefined` without the Docker socket. */
+  restartContainer?: (container: string) => Promise<void>;
+  /** Returns once Rocket.Chat answers again under the address; throws when it does not. */
+  waitForRocketChat?: (url: string) => Promise<void>;
   random?: Random;
   now?: () => Date;
 }
@@ -138,6 +129,8 @@ interface Facts {
   mongo: MongoTarget;
   /** Address this run reaches MongoDB under; `undefined` until somebody needs it. */
   mongoReachHost?: string;
+  /** The Rocket.Chat container from the socket; `undefined` when the addresses were entered. */
+  container?: string;
   notes: string[];
 }
 
@@ -219,6 +212,7 @@ async function resolveFacts(deps: InitDeps, existing: Map<string, string>, ask: 
         internalUrl: address(discovery.internalUrl),
         mongo: discovery.mongo,
         ...(discovery.mongoReachHost === undefined ? {} : { mongoReachHost: discovery.mongoReachHost }),
+        container: discovery.container,
         notes: discovery.notes,
       };
     } catch (error) {
@@ -285,6 +279,12 @@ interface ReaderOutcome {
   lines: string[];
   /** False when a condition could not be run: the lines say so, nothing was proved. */
   checked: boolean;
+  /** The connection the account was proven through; this run reaches MongoDB there. */
+  provenUrl?: string;
+  /** The address this run reached MongoDB under, when it had to name one. */
+  reach?: { host: string; port: number };
+  /** The administrator this run was given (in memory only), when it asked for one. */
+  admin?: { user: string; password: string };
 }
 
 /**
@@ -301,7 +301,7 @@ async function ensureReader(deps: InitDeps, facts: Facts, existing: Map<string, 
   if (stored !== undefined && stored.trim().length > 0) {
     const probe = await verify(stored, database);
     const verdict = readerVerdict(probe);
-    if (verdict.ok) return { mongoUrl: stored, lines: verdict.lines, checked: true };
+    if (verdict.ok) return { mongoUrl: stored, lines: verdict.lines, checked: true, provenUrl: stored };
     // The stored string names the host inside the installation's network
     // (`mongo`), which does not resolve outside it. The address this run does
     // reach is known from the socket — the same check there decides whether the
@@ -316,7 +316,13 @@ async function ensureReader(deps: InitDeps, facts: Facts, existing: Map<string, 
     if (reach !== undefined && byAddress !== undefined && byAddress !== stored) {
       const retried = readerVerdict(await verify(byAddress, database));
       if (retried.ok) {
-        return { mongoUrl: stored, lines: [...retried.lines, `(verified through ${reach.host}:${reach.port})`], checked: true };
+        return {
+          mongoUrl: stored,
+          lines: [...retried.lines, `(verified through ${reach.host}:${reach.port})`],
+          checked: true,
+          provenUrl: byAddress,
+          reach,
+        };
       }
       // Not checked there either: the account stays unproven, and the stored
       // value — which the service containers use and this run cannot reach — is
@@ -365,7 +371,8 @@ async function ensureReader(deps: InitDeps, facts: Facts, existing: Map<string, 
   const mongoUrl = readerUrl({ target, user: READER_USER, password });
   // Verify through the address this run can reach; `.env` keeps the name the
   // service containers use, which does not resolve here.
-  const probe = await verify(replaceConnectionHost(mongoUrl, reach.host, reach.port), database);
+  const provenUrl = replaceConnectionHost(mongoUrl, reach.host, reach.port);
+  const probe = await verify(provenUrl, database);
   const verdict = readerVerdict(probe);
   if (!verdict.ok) {
     // The account already carries the newly generated password (create/reset ran
@@ -386,7 +393,14 @@ async function ensureReader(deps: InitDeps, facts: Facts, existing: Map<string, 
         " Fix the cause named above and run init again (it sets a new password and writes it).",
     );
   }
-  return { mongoUrl, lines: [created.line, ...verdict.lines], checked: true };
+  return {
+    mongoUrl,
+    lines: [created.line, ...verdict.lines],
+    checked: true,
+    provenUrl,
+    reach,
+    admin: { user: adminUser, password: adminPassword },
+  };
 }
 
 /** The failing conditions of a check that ran, so the repair starts from a named cause. */
@@ -459,165 +473,166 @@ function matches(setting: SetupSetting | undefined, wanted: unknown): boolean {
 
 export interface RocketChatOutcome {
   lines: string[];
-  userId: string;
-  token: string;
-  /** Instance the token was issued for; a copied directory must not reuse it. */
-  tokenUrl: string;
   siteUrl?: string;
   language?: string;
 }
 
+const SETTINGS_READ = ["Layout_Home_Body", "Layout_Home_Custom_Block_Visible", "Custom_Script_Logged_In", "Site_Url", "Language"];
+
 /**
- * The Rocket.Chat part: read what exists, write only what differs, and leave a
- * personal access token behind so the self check needs no password.
+ * The Rocket.Chat part, through Rocket.Chat's own database: the entries are read
+ * with the read-only account and written — only when one differs — with the
+ * MongoDB administrator. No Rocket.Chat account, token or second factor is
+ * involved: the REST API asks an administrator with two-factor authentication for
+ * a code this run cannot give (measured on 8.9.1).
  *
- * The token session is tried first: a second run then asks for nothing. The
- * password is only requested when a setting differs, no token exists yet, or the
- * stored token no longer works.
+ * Rocket.Chat reads its settings on start and does not notice a change in the
+ * database while it runs, so a write is followed by a restart of its container
+ * (through the Docker socket), or by the instruction to restart it.
  */
-async function ensureRocketChat(deps: InitDeps, facts: Facts, existing: Map<string, string>, ask: Asker): Promise<RocketChatOutcome> {
-  const open = deps.openSession ?? realOpenSession;
-  const storedUserId = existing.get("RCSEARCH_SETUP_USER_ID");
-  const storedToken = existing.get("RCSEARCH_SETUP_TOKEN");
-  const storedTokenUrl = existing.get("RCSEARCH_SETUP_TOKEN_URL");
-  const haveStoredToken =
-    storedUserId !== undefined && storedUserId.length > 0 && storedToken !== undefined && storedToken.length > 0;
+async function ensureRocketChat(
+  deps: InitDeps,
+  facts: Facts,
+  existing: Map<string, string>,
+  ask: Asker,
+  reader: ReaderOutcome,
+): Promise<RocketChatOutcome> {
+  const open = deps.openSettings ?? openSettingsStore;
+  const database = existing.get("RCSEARCH_MONGO_DB") ?? facts.mongo.database;
   const lines: string[] = [];
-  // A token is used only against the instance it was issued for: a copied
-  // installation directory would otherwise send instance A's administrator token
-  // to instance B.
-  const tokenMatchesInstance = storedTokenUrl !== undefined && address(storedTokenUrl) === facts.internalUrl;
-  let tokenRejected = false;
 
-  let session: RocketChatSession | undefined;
-  if (haveStoredToken && tokenMatchesInstance) {
-    try {
-      session = await open({ url: facts.adminUrl, userId: storedUserId, token: storedToken });
-    } catch (error) {
-      deps.io.write(`the stored personal access token was not accepted (${(error as Error).message}); asking for the password`);
-      tokenRejected = true;
-      session = undefined;
-    }
-  } else if (haveStoredToken) {
-    deps.io.write(
-      `the stored personal access token was issued for ${storedTokenUrl ?? "an unknown address"}, this installation is ${facts.internalUrl}; issuing a new one`,
-    );
-    tokenRejected = true;
-  }
-
-  const readers: { siteUrl?: string; language?: string } = {};
-  if (session !== undefined) {
-    const { values, failed } = await readLauncherSettings(session);
-    if (failed) {
-      // A revoked token answers 401/403 — and an unreachable address fails the
-      // same way. Both mean "this session is of no use"; the message names both,
-      // so the operator does not chase the wrong cause.
-      deps.io.write(
-        "the stored personal access token could not read the settings (revoked, or Rocket.Chat not reachable from here); a new one is issued",
+  let readUrl = reader.provenUrl;
+  let reach = reader.reach ?? reachWithoutAsking(deps, facts);
+  if (readUrl === undefined) {
+    // A later run that could not reach MongoDB checks nothing and asks nothing
+    // (K-108); a first run needs the entries and the site address, so it asks.
+    if (storedValue(existing, "RCSEARCH_LOADER_URL", "").length > 0 && reach === undefined) {
+      lines.push(
+        "Rocket.Chat entries not checked: this run reaches no MongoDB (mount the Docker socket or set MRS_INIT_MONGO_HOST)",
       );
-      tokenRejected = true;
-      await session.close();
-      session = undefined;
-    } else if (settingsFit(values)) {
-      const siteUrl = textOf(values.get("Site_Url"));
-      const language = textOf(values.get("Language"));
-      if (siteUrl !== undefined) readers.siteUrl = siteUrl;
-      if (language !== undefined) readers.language = language;
-      lines.push("Rocket.Chat entries already in place (token session, nothing written)");
-      await session.close();
-      return {
-        lines,
-        userId: storedUserId as string,
-        token: storedToken as string,
-        tokenUrl: facts.internalUrl,
-        ...readers,
-      };
-    } else {
-      deps.io.write("the Rocket.Chat entries differ from what the service needs; asking for the password to write them");
-      await session.close();
-      session = undefined;
+      return { lines };
     }
+    reach = reach ?? (await reachableMongo(deps, facts, ask));
+    readUrl = replaceConnectionHost(reader.mongoUrl, reach.host, reach.port);
   }
 
-  const admin = await ask({
-    env: "MRS_INIT_RC_ADMIN_USER",
-    question: "Rocket.Chat account with the administrator role",
-    fallback: "admin",
-  });
-  const password = await ask({
-    env: "MRS_INIT_RC_ADMIN_PASSWORD",
-    question: `Password of the Rocket.Chat account ${admin} (not stored)`,
-    secret: true,
-  });
-
-  const passwordSession = await open({ url: facts.adminUrl, admin, password });
+  const values = new Map<string, SetupSetting>();
+  const readStore = await openOrFail(open, readUrl, database, "read");
   try {
-    const { values: before } = await readLauncherSettings(passwordSession);
-    if (!settingsFit(before)) {
-      const result = await applySetup({
-        client: passwordSession,
-        // The backup belongs in the installation directory: it is the way back,
-        // and the run does not know the service's data directory.
-        backup: fileBackupStore(join(deps.dir, "setup-backup.json")),
-        url: facts.internalUrl,
-        target: setupTarget(),
-        now: deps.now,
-        log: (line) => deps.io.write(`  ${line}`),
-      });
-      lines.push(`Rocket.Chat: ${result.changed.length} setting(s) written, ${result.unchanged.length} unchanged`);
-    } else {
-      lines.push("Rocket.Chat: three entries already in place");
-    }
-
-    const siteUrl = textOf(before.get("Site_Url"));
-    const language = textOf(before.get("Language"));
-    if (siteUrl !== undefined) readers.siteUrl = siteUrl;
-    if (language !== undefined) readers.language = language;
-
-    let token: CreatedToken;
-    if (!tokenRejected && haveStoredToken) {
-      token = { userId: storedUserId as string, token: storedToken as string };
-    } else {
-      // Before a token is minted: a failure after this point would leave a valid
-      // administrator token behind that `.env` never names.
-      if (storedValue(existing, "RCSEARCH_LOADER_URL", "").length === 0 && readers.siteUrl === undefined) {
-        throw new InitFailure(
-          "Rocket.Chat did not report a Site_Url, so the loader address cannot be derived. " +
-            "Set it in .env as RCSEARCH_LOADER_URL (the address the browser loads Rocket.Chat under, e.g. " +
-            "https://chat.example.org/rc-search/static/loader.js) and run init again. No token was issued.",
-        );
-      }
-      token = await passwordSession.createToken();
-      lines.push("personal access token issued for the self check (My Account → Security → Personal Access Tokens revokes it)");
-      if (tokenRejected && haveStoredToken) {
-        lines.push("the previously stored token stays valid until it is revoked there");
-      }
-    }
-    return { lines, userId: token.userId, token: token.token, tokenUrl: facts.internalUrl, ...readers };
+    for (const id of SETTINGS_READ) values.set(id, await readStore.getSetting(id));
   } finally {
-    await passwordSession.close();
+    await readStore.close();
+  }
+  const outcome: RocketChatOutcome = { lines };
+  const siteUrl = textOf(values.get("Site_Url"));
+  const language = textOf(values.get("Language"));
+  if (siteUrl !== undefined) outcome.siteUrl = siteUrl;
+  if (language !== undefined) outcome.language = language;
+
+  if (settingsFit(values)) {
+    lines.push("Rocket.Chat entries already in place (read from the database, nothing written)");
+    return outcome;
+  }
+
+  const admin = reader.admin ?? {
+    user: await ask({
+      env: "MRS_INIT_MONGO_ADMIN_USER",
+      question: "MongoDB administrative account (writes Rocket.Chat's three entries)",
+      fallback: "admin",
+    }),
+    password: "",
+  };
+  if (reader.admin === undefined) {
+    admin.password = await ask({
+      env: "MRS_INIT_MONGO_ADMIN_PASSWORD",
+      question: `Password of the MongoDB account ${admin.user} (not stored)`,
+      secret: true,
+    });
+  }
+  const writeReach = reach ?? (await reachableMongo(deps, facts, ask));
+  const adminUrl = adminUrlFor({
+    target: { ...facts.mongo, ...(writeReach.port === facts.mongo.port ? {} : { port: writeReach.port }) },
+    user: admin.user,
+    password: admin.password,
+    host: writeReach.host,
+  });
+  const writeStore = await openOrFail(open, adminUrl, database, "write");
+  let changed: string[];
+  try {
+    const result = await applySetup({
+      client: writeStore,
+      // The backup belongs in the installation directory: it is the way back,
+      // and the run does not know the service's data directory.
+      backup: fileBackupStore(join(deps.dir, "setup-backup.json")),
+      url: facts.internalUrl,
+      target: setupTarget(),
+      now: deps.now,
+      log: (line) => deps.io.write(`  ${line}`),
+    });
+    changed = result.changed;
+    lines.push(`Rocket.Chat: ${result.changed.length} setting(s) written in its database, ${result.unchanged.length} unchanged`);
+  } finally {
+    await writeStore.close();
+  }
+  if (changed.length > 0) lines.push(...(await restartRocketChat(deps, facts)));
+  return outcome;
+}
+
+/** A connection to the settings, or a failure that names where and why. */
+async function openOrFail(
+  open: NonNullable<InitDeps["openSettings"]>,
+  url: string,
+  database: string,
+  purpose: "read" | "write",
+): Promise<SettingsStore> {
+  try {
+    return await open({ url, database });
+  } catch (error) {
+    throw new InitFailure(
+      `Rocket.Chat's settings could not be opened to ${purpose} them: ${redactConnection((error as Error).message)}. ` +
+        "Nothing was written to Rocket.Chat or .env.",
+    );
   }
 }
 
+/** A driver message can carry the connection string; the password goes before it is printed. */
+function redactConnection(text: string): string {
+  return text.replace(/(mongodb(?:\+srv)?:\/\/[^:/@\s]+):[^@\s]+@/g, "$1:***@");
+}
+
 /**
- * The five settings this run reads, and whether any read failed. A failure is
- * how a revoked token shows up: `found: false` alone would read as "the entry
- * differs" and send the run down the password path without ever replacing it.
+ * Restarts Rocket.Chat so it serves the new entries, and waits until it answers
+ * again. A failure keeps the written entries — they are right — and tells the
+ * operator to restart by hand.
  */
-async function readLauncherSettings(
-  session: RocketChatSession,
-): Promise<{ values: Map<string, SetupSetting>; failed: boolean }> {
-  const values = new Map<string, SetupSetting>();
-  let failed = false;
-  for (const id of ["Layout_Home_Body", "Layout_Home_Custom_Block_Visible", "Custom_Script_Logged_In", "Site_Url", "Language"]) {
-    try {
-      values.set(id, await session.getSetting(id));
-    } catch {
-      values.set(id, { found: false });
-      failed = true;
-    }
+async function restartRocketChat(deps: InitDeps, facts: Facts): Promise<string[]> {
+  const byHand =
+    "restart Rocket.Chat now so it serves the new entries — it reads them on start " +
+    "(e.g. `docker restart <rocket.chat container>`)";
+  if (facts.container === undefined || deps.restartContainer === undefined) return [byHand];
+  const started = Date.now();
+  try {
+    await deps.restartContainer(facts.container);
+    await (deps.waitForRocketChat ?? waitForRocketChat)(facts.adminUrl);
+  } catch (error) {
+    return [`restart of Rocket.Chat failed (${(error as Error).message}); the entries are written — ${byHand}`];
   }
-  return { values, failed };
+  return [`Rocket.Chat restarted to serve the new entries; it answered again after ${Math.round((Date.now() - started) / 1000)} s`];
+}
+
+/** Polls Rocket.Chat's info endpoint until it answers 200. */
+async function waitForRocketChat(url: string): Promise<void> {
+  const deadline = Date.now() + RESTART_WAIT_MS;
+  for (;;) {
+    try {
+      const response = await fetch(`${url}/api/info`, { signal: AbortSignal.timeout(5_000) });
+      if (response.status === 200) return;
+    } catch {
+      // Not up yet.
+    }
+    if (Date.now() > deadline) throw new Error(`Rocket.Chat did not answer under ${url} within ${RESTART_WAIT_MS / 1000} s`);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
 }
 
 function settingsFit(values: Map<string, SetupSetting>): boolean {
@@ -646,33 +661,6 @@ function textOf(setting: SetupSetting | undefined): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
-/** The real Rocket.Chat: a token session when one is stored, else a login. */
-async function realOpenSession(credential: SessionCredential): Promise<RocketChatSession> {
-  if (credential.userId !== undefined && credential.token !== undefined) {
-    const session = { userId: credential.userId, authToken: credential.token, personalToken: true };
-    const client = new RocketChatSetupClient({ url: credential.url, session });
-    return {
-      getSetting: (id) => client.getSetting(id),
-      setSetting: (id, value) => client.setSetting(id, value),
-      createToken: async () => ({ userId: session.userId, token: session.authToken }),
-      // No logout: it would revoke the operator's token.
-      close: async () => undefined,
-    };
-  }
-  const admin = credential.admin;
-  const password = credential.password;
-  if (admin === undefined || password === undefined) {
-    throw new InitFailure("no Rocket.Chat credential: a user id and token or an account and password are needed");
-  }
-  const session = await loginAdmin({ url: credential.url, user: admin, password });
-  const client = new RocketChatSetupClient({ url: credential.url, session, password });
-  return {
-    getSetting: (id) => client.getSetting(id),
-    setSetting: (id, value) => client.setSetting(id, value),
-    createToken: () => createPersonalAccessToken({ url: credential.url, session, password }),
-    close: () => client.logout(),
-  };
-}
 
 // -------------------------------------------------------------------- run
 
@@ -942,7 +930,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   const reader = await ensureReader(deps, facts, existing, ask);
   for (const line of reader.lines) say(line);
 
-  const rocketChat = await ensureRocketChat(deps, facts, existing, ask);
+  const rocketChat = await ensureRocketChat(deps, facts, existing, ask, reader);
   for (const line of rocketChat.lines) say(line);
 
   const loaderUrl = storedValue(
@@ -991,9 +979,6 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     { key: "RCSEARCH_MONGO_DB", value: keep("RCSEARCH_MONGO_DB", facts.mongo.database) },
     { key: "RCSEARCH_RC_INTERNAL_URL", value: facts.internalUrl },
     { key: "RCSEARCH_SETUP_URL", value: address(keep("RCSEARCH_SETUP_URL", facts.internalUrl)) },
-    { key: "RCSEARCH_SETUP_USER_ID", value: rocketChat.userId },
-    { key: "RCSEARCH_SETUP_TOKEN", value: rocketChat.token },
-    { key: "RCSEARCH_SETUP_TOKEN_URL", value: rocketChat.tokenUrl },
     { key: "RCSEARCH_LOADER_URL", value: loaderUrl },
     { key: "RCSEARCH_SECRET_KEY", value: keep("RCSEARCH_SECRET_KEY", generateSecretKey(random)) },
     {
@@ -1014,7 +999,8 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
 
   const changes = planEnv(existing, wanted);
   // A key the previous model left behind: the administrative password has no
-  // place in this file any more (the self check uses the token).
+  // place in this file any more (the self check reads the settings from the
+  // database).
   const obsolete = ["RCSEARCH_SETUP_PASSWORD", "RCSEARCH_SETUP_ADMIN"].filter((key) => existing.has(key));
   const header =
     `# Written by \`init\` (MyRocketSearch ${deps.version}) on ${(deps.now?.() ?? new Date()).toISOString().slice(0, 10)}.\n` +
@@ -1034,7 +1020,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   // carries the access token as well as the generated secrets.
   const tightened = await enforceOwnerOnly(target);
   if (tightened !== undefined) say(tightened);
-  for (const key of obsolete) say(`removed ${key} from .env (the self check uses RCSEARCH_SETUP_TOKEN)`);
+  for (const key of obsolete) say(`removed ${key} from .env (the self check reads Rocket.Chat's settings from the database)`);
 
   for (const line of describeChanges(changes)) say(line);
   if (changes.some((change) => change.key === "RCSEARCH_TRUST_PROXY")) {
