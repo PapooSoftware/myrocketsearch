@@ -230,7 +230,10 @@ jobs:
           if [ "$label" != "$VERSION" ]; then echo "::error::label says ${label}, tag says ${VERSION}"; exit 1; fi
           if [ "$user" != "node" ]; then echo "::error::image runs as '${user}', not as the non-root user 'node'"; exit 1; fi
           # Same window as CI: the service needs about 90 s until it listens.
-          docker run -d --name mrs-release -p 127.0.0.1:18081:8080 -e RCSEARCH_PORT=8080 "$IMAGE"
+          # server.host defaults to 127.0.0.1 inside the container; the check
+          # comes from the runner through -p, so the service binds to all
+          # interfaces here, as compose.example.yml does.
+          docker run -d --name mrs-release -p 127.0.0.1:18081:8080 -e RCSEARCH_PORT=8080 -e RCSEARCH_HOST=0.0.0.0 "$IMAGE"
           for i in $(seq 1 90); do
             code=$(curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/rc-search/healthz || true)
             if [ "$code" = "503" ] || [ "$code" = "200" ]; then echo "healthz answers ${code}"; exit 0; fi

@@ -123,10 +123,12 @@ jobs:
       - name: Image starts and answers
         # Without MongoDB and OpenSearch healthz is 503 — checked here is that the
         # image starts at all, the entrypoint loads the program and the status
-        # endpoint answers (503 instead of a connection error).
+        # endpoint answers (503 instead of a connection error). server.host
+        # defaults to 127.0.0.1 inside the container, so the service binds to all
+        # interfaces here; otherwise the runner's request through -p never connects.
         run: |
           docker run -d --name mrs-ci -p 127.0.0.1:18081:8080 \
-            -e RCSEARCH_PORT=8080 myrocketsearch:ci
+            -e RCSEARCH_PORT=8080 -e RCSEARCH_HOST=0.0.0.0 myrocketsearch:ci
           # In the container the service needs around 25 s until it listens (it
           # opens its connections on start); the health check itself answers
           # within a second after K-081; the start needs a measured 91 s though

@@ -412,3 +412,20 @@ test("version, metadata and CHANGELOG agree (K-097)", () => {
     `docs/install.md does not show the version ${pkg.version} from package.json in the healthz body`,
   );
 });
+
+test("a workflow that starts the image binds the service to all interfaces", () => {
+  // server.host defaults to 127.0.0.1 inside the container; a check from the
+  // runner through -p then never connects. compose.example.yml sets 0.0.0.0, a
+  // bare `docker run` in a workflow has to say it too (found on the first push
+  // of the company repository: CI step "Image starts and answers" timed out).
+  const dir = join(root, ".github", "workflows");
+  let runs = 0;
+  for (const name of readdirSync(dir).filter((file) => /\.ya?ml$/.test(file))) {
+    const text = readFileSync(join(dir, name), "utf8").replace(/\\\n\s*/g, " ");
+    for (const line of text.split("\n").filter((l) => /docker run\b.*\s-p\s/.test(l))) {
+      runs += 1;
+      assert.match(line, /-e RCSEARCH_HOST=0\.0\.0\.0\b/, `${name}: ${line.trim()}`);
+    }
+  }
+  assert.ok(runs >= 2, `expected the CI and the release smoke test, found ${runs}`);
+});
