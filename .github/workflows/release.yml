@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Release: builds the container image for a version tag and publishes it to
-# GitHub's registry (K-098). An install then pulls
+# GitHub's registry (K-098), then creates the GitHub release with the notes of
+# CHANGELOG.md and the two install files. An install then pulls
 # ghcr.io/papoosoftware/myrocketsearch:<version> and needs no checkout.
 #
 # The order is the point: the tag must equal the version in package.json, and
@@ -246,3 +247,55 @@ jobs:
       - name: Cleanup
         if: always()
         run: docker rm -f mrs-release || true
+
+  github-release:
+    name: GitHub release with notes and install files
+    # Only after the image is published and started: a release page that points
+    # at an image which does not exist would be the first thing an operator hits.
+    needs: [version, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Notes from CHANGELOG.md, compose file and env example as assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TAG: ${{ github.ref_name }}
+          IMAGE: ghcr.io/papoosoftware/myrocketsearch
+        run: |
+          set -euo pipefail
+          # The section of this version, without its heading; CHANGELOG.md is the
+          # one place the text is maintained (K-097), the release only shows it.
+          awk -v v="$VERSION" 'BEGIN { h = "## [" v "]" } index($0, h) == 1 { f = 1; next } f && /^## \[/ { exit } f' CHANGELOG.md \
+            | sed '/./,$!d' > section.md
+          if [ ! -s section.md ]; then
+            echo "::error::CHANGELOG.md has no section for ${VERSION}"
+            exit 1
+          fi
+          {
+            echo "Image: \`${IMAGE}:${VERSION}\` (linux/amd64, linux/arm64)"
+            echo
+            echo "Install: [docs/install.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/install.md) · Update: [docs/upgrade.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/upgrade.md)"
+            echo
+            cat section.md
+          } > notes.md
+          cp deploy/compose.example.yml compose.yml
+          cp deploy/env.example env.example
+          flags=()
+          case "$VERSION" in
+            *-*) flags+=(--prerelease) ;;
+            *) flags+=(--latest) ;;
+          esac
+          # A rerun of the workflow finds the release already there: it then
+          # refreshes notes and files instead of failing on the second create.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "MyRocketSearch ${VERSION}" --notes-file notes.md
+            gh release upload "$TAG" compose.yml env.example --clobber
+          else
+            gh release create "$TAG" --verify-tag --title "MyRocketSearch ${VERSION}" --notes-file notes.md "${flags[@]}" compose.yml env.example
+          fi
