@@ -12,6 +12,11 @@ import {
   type SetupSetting,
 } from "../../src/setup/apply.ts";
 
+/** The reverse of the escaping, only to prove that the meaning survives. */
+function unescapeUnicode(text: string): string {
+  return text.replace(/\\u([0-9a-f]{4})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+}
+
 /** A Rocket.Chat that knows only the settings the test puts into it. */
 class FakeRocketChat implements SetupClient {
   readonly values = new Map<string, unknown>();
@@ -142,16 +147,191 @@ describe("applySetup on an instance with its own content", () => {
   const OWN_SCRIPT = "function toggleDarkMode() { var s = 1; }\naddDarkModeToggle();";
   const OWN_BODY = "<p>Welcome to our chat</p>";
 
-  it("appends the loader to an existing script instead of replacing it", async () => {
+  it("keeps the operator's script unchanged and puts the loader in front", async () => {
+    // Rocket.Chat wraps the whole field in one function (measured on 8.9.1:
+    // window.addEventListener('Custom_Script_Logged_In', function() { <field> })).
+    // A statement that throws in the operator's script therefore stops everything
+    // after it — the loader too, and with it the whole magnifier.
     const client = new FakeRocketChat({ Custom_Script_Logged_In: OWN_SCRIPT, Layout_Home_Body: "" });
     await applySetup(run(client, new MemoryBackup()));
 
     const script = client.values.get("Custom_Script_Logged_In") as string;
-    expect(script.startsWith(OWN_SCRIPT), "the operator's script stays in front, unchanged").toBe(true);
-    expect(script).toContain("'/rc-search/static/loader.js'");
+    const loaderAt = script.indexOf(loaderScript("/rc-search"));
+    expect(loaderAt, "the loader is in the field").toBeGreaterThan(-1);
+    expect(script.indexOf(OWN_SCRIPT), "the operator's script follows it, unchanged").toBeGreaterThan(loaderAt);
     // Inside its own function, so that its `var s` cannot overwrite a variable of
     // the operator's script that shares the scope.
     expect(script).toContain(`(function(){${loaderScript("/rc-search")}})();`);
+  });
+
+  it("moves a loader that an earlier version appended to the end to the front", async () => {
+    const appended = `${OWN_SCRIPT}\n(function(){${loaderScript("/rc-search")}})();`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: appended, Layout_Home_Body: "" });
+
+    const result = await applySetup(run(client, new MemoryBackup()));
+
+    expect(result.changed).toContain("Custom_Script_Logged_In");
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script.indexOf(loaderScript("/rc-search"))).toBeLessThan(script.indexOf(OWN_SCRIPT));
+    expect(script.match(/\/static\/loader\.js/g), "exactly one loader, not two").toHaveLength(1);
+  });
+
+  it("writes nothing once the loader stands in front", async () => {
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: OWN_SCRIPT, Layout_Home_Body: "" });
+    const backup = new MemoryBackup();
+    await applySetup(run(client, backup));
+    const writes = client.writes.length;
+
+    const second = await applySetup(run(client, backup));
+
+    expect(second.changed).toEqual([]);
+    expect(client.writes.length).toBe(writes);
+  });
+
+  it("removes exactly the loader line again, wherever it stands", async () => {
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: OWN_SCRIPT, Layout_Home_Body: "" });
+    const backup = new MemoryBackup();
+    await applySetup(run(client, backup));
+
+    await restoreSetup({ client, backup });
+
+    expect(client.values.get("Custom_Script_Logged_In")).toBe(OWN_SCRIPT);
+  });
+
+  it("moves a loader in a field with Windows line endings", async () => {
+    // A CRLF value pasted from a Windows editor: the loader line ends with \r, so
+    // it is looked for with \r?$ — otherwise every run would add another loader.
+    const appended = `// operator\r\n(function(){${loaderScript("/rc-search")}})();\r\nwindow.__own = 1;\r\n`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: appended, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script.match(/\/static\/loader\.js/g), "exactly one loader").toHaveLength(1);
+    expect(script.indexOf("/static/loader.js")).toBeLessThan(script.indexOf("__own"));
+  });
+
+  it("keeps a directive prologue in front of the loader", async () => {
+    // The field is one function body: `"use strict";` must stay the first
+    // statement, or the operator's whole script silently runs non-strict.
+    const own = `"use strict";\nfunction strictHelper() { return this; }`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: own, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script.startsWith('"use strict";')).toBe(true);
+    expect(script.indexOf(loaderScript("/rc-search"))).toBeLessThan(script.indexOf("strictHelper"));
+  });
+
+  it("puts the loader in front of a comment that carries code on the same line", async () => {
+    // `/* banner */code()` on one line: the line is a statement, not a prologue —
+    // a throwing one would keep the loader from running.
+    const own = `/*! (c) 2026 */!function(){throw new Error("boom")}();`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: own, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script.indexOf(loaderScript("/rc-search"))).toBeLessThan(script.indexOf("throw"));
+  });
+
+  it("keeps a block comment that closes on a later line in front", async () => {
+    const own = `/*\n * own header\n */\n"use strict";\nvar a = 1;`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: own, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script.indexOf(loaderScript("/rc-search"))).toBeGreaterThan(script.indexOf("own header"));
+    expect(script.indexOf(loaderScript("/rc-search"))).toBeLessThan(script.indexOf("var a"));
+  });
+
+  it("puts the loader in front of a block comment that never closes", async () => {
+    // The field is a syntax error either way; the loader must not be buried in
+    // the comment.
+    const own = `/* never closed\nvar a = 1;`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: own, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script.indexOf(loaderScript("/rc-search"))).toBeLessThan(script.indexOf("never closed"));
+  });
+
+  it("keeps every directive of the prologue, not only 'use strict'", async () => {
+    const own = `"use asm";\n"use strict";\nvar a = 1;`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: own, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script.indexOf('"use strict";')).toBeLessThan(script.indexOf(loaderScript("/rc-search")));
+  });
+
+  it("stays fixed with a byte order mark before the directive", async () => {
+    const own = `\uFEFF"use strict";\nvar a = 1;`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: own, Layout_Home_Body: "" });
+    const backup = new MemoryBackup();
+    await applySetup(run(client, backup));
+    const writes = client.writes.length;
+
+    const second = await applySetup(run(client, backup));
+
+    expect(second.changed).toEqual([]);
+    expect(client.writes.length).toBe(writes);
+  });
+
+  it("keeps a directive prologue that stands behind a comment", async () => {
+    // A comment above the directive does not end the prologue; the loader behind
+    // it keeps the directive a directive.
+    const own = `/* own header */\n// more\n"use strict";\nvar a = this;`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: own, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script).toContain('"use strict";');
+    expect(script.indexOf('"use strict";')).toBeLessThan(script.indexOf(loaderScript("/rc-search")));
+  });
+
+  it("treats a directive with a trailing comment as a prologue", async () => {
+    const own = `"use strict"; // keep this first\nvar a = 1;`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: own, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script.indexOf('"use strict";')).toBeLessThan(script.indexOf(loaderScript("/rc-search")));
+  });
+
+  it("stays fixed when the prologue continues over a blank line", async () => {
+    const own = `"use strict";\n\n"use strict";\nvar a = 1;`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: own, Layout_Home_Body: "" });
+    const backup = new MemoryBackup();
+    await applySetup(run(client, backup));
+    const writes = client.writes.length;
+
+    const second = await applySetup(run(client, backup));
+
+    expect(second.changed).toEqual([]);
+    expect(client.writes.length).toBe(writes);
+  });
+
+  it("stays fixed with a directive prologue", async () => {
+    const own = `"use strict";\nvar strictFlag = 1;`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: own, Layout_Home_Body: "" });
+    const backup = new MemoryBackup();
+    await applySetup(run(client, backup));
+    const writes = client.writes.length;
+
+    const second = await applySetup(run(client, backup));
+
+    expect(second.changed).toEqual([]);
+    expect(client.writes.length).toBe(writes);
+  });
+
+  it("removes only its own loader when a directive prologue stands in front", async () => {
+    const own = `"use strict";\nvar strictFlag = 1;`;
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: own, Layout_Home_Body: "" });
+    const backup = new MemoryBackup();
+    await applySetup(run(client, backup));
+
+    await restoreSetup({ client, backup });
+
+    expect(client.values.get("Custom_Script_Logged_In")).toBe(own);
   });
 
   it("appends the anchor to an existing home body instead of replacing it", async () => {
@@ -180,7 +360,7 @@ describe("applySetup on an instance with its own content", () => {
     await applySetup({ ...run(client, new MemoryBackup()), target: { ...target, loaderScript: loaderScript("/search") } });
 
     const script = client.values.get("Custom_Script_Logged_In") as string;
-    expect(script.startsWith(OWN_SCRIPT)).toBe(true);
+    expect(script).toContain(OWN_SCRIPT);
     expect(script).toContain("'/search/static/loader.js'");
     expect(script).not.toContain("'/rc-search/static/loader.js'");
   });
@@ -309,6 +489,96 @@ describe("loaderScript", () => {
   it("names the base path of the service", () => {
     expect(loaderScript("/rc-search")).toContain("'/rc-search/static/loader.js'");
     expect(loaderScript("/search")).toContain("'/search/static/loader.js'");
+  });
+});
+
+describe("applySetup: non-ASCII in the loader field", () => {
+  const OWN = "// Kommentar für dich\nvar gruss = 'привет';"; // lang-de
+
+  it("escapes every character outside ASCII in the field", async () => {
+    // Rocket.Chat 8.9.1 announces Content-Length as content.length for
+    // /scripts_<hash>.js (apps/meteor/server/lib/ui-master/inject.ts:48) — UTF-16
+    // units, not bytes. Every character outside ASCII makes the response short by
+    // its extra UTF-8 bytes, the browser drops the truncated bundle and no custom
+    // script runs at all (production, 08.12.2026: 24 such characters, no magnifier).
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: OWN, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script).not.toMatch(/[^\x00-\x7f]/);
+    expect(script).toContain("\\u00fc");
+    expect(script).toContain("\\u043f");
+  });
+
+  it("keeps the text itself: escaping is only spelling", async () => {
+    // Two-byte, three-byte and astral characters: the astral one becomes its
+    // surrogate pair, and every escape means the same in a string or comment.
+    const before = "äöü ß € 🔍 привет"; // lang-de
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: before, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(unescapeUnicode(script)).toContain(before);
+  });
+
+  it("adds no escape sequence to an ASCII field", async () => {
+    const ascii = "var a = 'x\\\\y';";
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: ascii, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    expect(script).toContain(ascii);
+    expect(script).not.toContain("\\u");
+  });
+
+  it("keeps the meaning when a lone backslash stands before the character", async () => {
+    // `"\ß"` is JavaScript's NonEscapeCharacter: the value is "ß", the backslash // lang-de
+    // is dropped. Inserting the escape behind that backslash would make it
+    // `"\\u00df"` — a literal backslash and the text "u00df".
+    const line = 'var a = "\\ß";'; // lang-de
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: line, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    const escaped = script.split("\n").find((entry) => entry.includes("var a"));
+    expect(escaped, "the line is still there").toBeDefined();
+    // eslint-disable-next-line no-new-func
+    expect(new Function(`${escaped as string}\nreturn a;`)()).toBe("ß"); // lang-de
+  });
+
+  it("keeps a backslash that is itself escaped", async () => {
+    // `"\\ß"` carries a real backslash and then the character: both stay. // lang-de
+    const line = 'var a = "\\\\ß";'; // lang-de
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: line, Layout_Home_Body: "" });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const script = client.values.get("Custom_Script_Logged_In") as string;
+    const escaped = script.split("\n").find((entry) => entry.includes("var a")) as string;
+    // eslint-disable-next-line no-new-func
+    expect(new Function(`${escaped}\nreturn a;`)()).toBe("\\ß"); // lang-de
+  });
+
+  it("writes nothing on the second run over an already escaped field", async () => {
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: OWN, Layout_Home_Body: "" });
+    const backup = new MemoryBackup();
+    await applySetup(run(client, backup));
+    const writes = client.writes.length;
+
+    const second = await applySetup(run(client, backup));
+
+    expect(second.changed).toEqual([]);
+    expect(client.writes.length).toBe(writes);
+  });
+
+  it("leaves the home body alone: it is HTML, not part of the script bundle", async () => {
+    // The bundle carries Custom_Script_Logged_In, _Logged_Out and _On_Logout only
+    // (measured on 8.9.1); escaping HTML would print "\\u00e4" instead of "ä". // lang-de
+    const body = "<p>Willkommen bei uns – schön, dass du da bist</p>"; // lang-de
+    const client = new FakeRocketChat({ Custom_Script_Logged_In: "", Layout_Home_Body: body });
+    await applySetup(run(client, new MemoryBackup()));
+
+    const written = client.values.get("Layout_Home_Body") as string;
+    expect(written).toContain("Willkommen bei uns – schön"); // lang-de
   });
 });
 

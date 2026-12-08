@@ -377,13 +377,13 @@ cmd_verify() {
     const fs = require("node:fs");
     const report = JSON.parse(fs.readFileSync(".yesmem/tmp/mrs-smoke-doctor.json", "utf8"));
     const checks = report.checks || [];
-    if (checks.length !== 13) { console.error(`report has ${checks.length} instead of 13 checks`); process.exit(1); }
+    if (checks.length !== 16) { console.error(`report has ${checks.length} instead of 16 checks`); process.exit(1); }
     const red = checks.filter((check) => !check.ok);
     if (red.length > 0) {
       console.error("red checks: " + red.map((check) => `${check.id} (${check.hint})`).join("; "));
       process.exit(1);
     }
-    console.log("ok: 13 checks green");
+    console.log("ok: 16 checks green");
   '
 
   step "Result"

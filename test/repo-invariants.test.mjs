@@ -413,6 +413,141 @@ test("version, metadata and CHANGELOG agree (K-097)", () => {
   );
 });
 
+/**
+ * The lines of one service of deploy/compose.example.yml. The name is matched
+ * with its exact two-space indent, so `rc-search` does not pick up
+ * `rc-search-indexer`; the block ends at the next line that is indented by two
+ * spaces or less (the next service or a top-level key).
+ */
+const composeService = (compose, name) => {
+  const lines = compose.split("\n");
+  const start = lines.findIndex((line) => line.trimEnd() === `  ${name}:`);
+  assert.notEqual(start, -1, `deploy/compose.example.yml has no service "${name}"`);
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => /^ {0,2}\S/.test(line));
+  return (end === -1 ? rest : rest.slice(0, end)).join("\n");
+};
+
+/** The value of an environment entry inside a service block. */
+const environmentValue = (block, name, where) => {
+  const match = new RegExp(`^\\s*-\\s*${name}=(.*)$`, "m").exec(block);
+  assert.ok(match, `${where}: the environment entry ${name} is missing`);
+  return match[1].trim();
+};
+
+/** Whether a service block carries an environment entry at all. */
+const hasEnvironment = (block, name) => new RegExp(`^\\s*-\\s*${name}=`, "m").test(block);
+
+/** The value of a scalar key (four-space indent) inside a service block. */
+const scalarValue = (block, key, where) => {
+  const match = new RegExp(`^ {4}${key}:\\s*(.*)$`, "m").exec(block);
+  assert.ok(match, `${where}: ${key} is missing`);
+  return match[1].trim();
+};
+
+const SIZE_UNITS = { "": 1, b: 1, k: 1024, kb: 1024, m: 1024 ** 2, mb: 1024 ** 2, g: 1024 ** 3, gb: 1024 ** 3 };
+
+/** A size from the compose file in bytes. */
+const sizeInBytes = (value, where) => {
+  const match = /^(\d+(?:\.\d+)?)([kmg]b?)?$/i.exec(value);
+  assert.ok(match, `${where}: "${value}" is not a size`);
+  return Number(match[1]) * SIZE_UNITS[(match[2] ?? "").toLowerCase()];
+};
+
+test("the docker installations carry the agent role (1.1.0)", () => {
+  // The agent routes (/api/agent/config, /api/agent) are registered only with
+  // the role "agent" (src/server.ts). The example shipped "api", so a Docker
+  // installation could not switch the agent on from the administration at all —
+  // the config route answered 404 on the first production install (07.12.2026),
+  // while the local test site ran with the role and hid it. The role only
+  // registers the routes; whether the agent answers is the switch
+  // agent.enabled in the administration (default off).
+  //
+  // Both stacks are checked: deploy/smoke/compose.yml is the installation the
+  // project builds from its own instructions, and it carried the same "api".
+  for (const path of ["deploy/compose.example.yml", "deploy/smoke/compose.yml"]) {
+    const search = composeService(readFileSync(join(root, path), "utf8"), "rc-search");
+    assert.equal(
+      environmentValue(search, "RCSEARCH_ROLES", `${path} rc-search`),
+      "api,agent",
+      `${path}: rc-search needs the agent role, otherwise the agent can never be switched on`,
+    );
+    // The role must not become the switch: an environment value would win over
+    // the administration and lock the field there, so the shipped block may not
+    // enable the agent by variable.
+    assert.equal(
+      hasEnvironment(search, "RCSEARCH_AGENT_ENABLED"),
+      false,
+      `${path}: rc-search must not set RCSEARCH_AGENT_ENABLED — that enables the agent for every permitted role and makes it un-switchable in the administration`,
+    );
+  }
+  // The slice is anchored: the indexer keeps its own role and does not pick up
+  // the search service's.
+  const indexer = composeService(readFileSync(join(root, "deploy/compose.example.yml"), "utf8"), "rc-search-indexer");
+  assert.equal(environmentValue(indexer, "RCSEARCH_ROLES", "rc-search-indexer"), "indexer");
+});
+
+test("the extractor's memory limit survives text recognition of scanned documents (1.1.0)", () => {
+  // Measured on the first production install: at 512 MB the cgroup OOM killer
+  // ended the container while text recognition ran on a scanned PDF
+  // ("Memory cgroup out of memory ... Killed process"), and the extraction for
+  // that file failed. The same file ran through with 4 GB; the peak was about
+  // 1 GB. 2 GB keeps a factor of two above that peak.
+  const compose = readFileSync(join(root, "deploy/compose.example.yml"), "utf8");
+  const limit = sizeInBytes(scalarValue(composeService(compose, "xberg"), "mem_limit", "xberg"), "xberg mem_limit");
+  assert.ok(
+    limit >= 2 * 1024 ** 3,
+    `xberg mem_limit is ${limit / 1024 ** 3} GB; text recognition of scanned documents needs 2 GB`,
+  );
+});
+
+test("the OpenSearch heap is configurable and the container limit keeps twice the heap (1.1.0)", () => {
+  // Two measurements, both from this project: with a 512 MB heap the circuit
+  // breaker trips on ordinary queries once two indices are full
+  // (circuit_breaking_exception, 429), and a mem_limit equal to the heap gets
+  // the JVM killed (1 GiB limit, 512 MB heap, JVM at 1.03 GB RSS). The heap is
+  // therefore a .env value so a larger archive can raise it without editing the
+  // compose file, and the limit is one too, because Compose cannot compute
+  // limit = 2 x heap. The defaults keep the released sizing.
+  const compose = readFileSync(join(root, "deploy/compose.example.yml"), "utf8");
+  const block = composeService(compose, "opensearch");
+  const javaOpts = environmentValue(block, "OPENSEARCH_JAVA_OPTS", "opensearch");
+  const heapDefault = (flag) => {
+    const match = new RegExp(`-${flag}\\$\\{RCSEARCH_OPENSEARCH_HEAP:-(\\d+[kmg])\\}`).exec(javaOpts);
+    assert.ok(match, `${flag} does not read RCSEARCH_OPENSEARCH_HEAP from .env: ${javaOpts}`);
+    return match[1];
+  };
+  const minimum = sizeInBytes(heapDefault("Xms"), "OPENSEARCH_JAVA_OPTS -Xms");
+  const maximum = sizeInBytes(heapDefault("Xmx"), "OPENSEARCH_JAVA_OPTS -Xmx");
+  assert.equal(minimum, maximum, "-Xms and -Xmx have to name the same heap");
+  // The default also has to stay above the measured floor: 512 MB was too small
+  // for two full indices, so a default that dropped to it would ship the 429 the
+  // release removed.
+  assert.ok(
+    maximum >= 1024 ** 3,
+    `the default heap is ${maximum / 1024 ** 3} GB; 512 MB was measured as too small for two full indices`,
+  );
+  const limitText = scalarValue(block, "mem_limit", "opensearch");
+  const limitDefault = /^\$\{RCSEARCH_OPENSEARCH_MEM_LIMIT:-(\d+[kmg])\}$/.exec(limitText);
+  assert.ok(limitDefault, `mem_limit does not read RCSEARCH_OPENSEARCH_MEM_LIMIT from .env: ${limitText}`);
+  const limit = sizeInBytes(limitDefault[1], "RCSEARCH_OPENSEARCH_MEM_LIMIT");
+  assert.ok(
+    limit >= 2 * maximum,
+    `mem_limit ${limit / 1024 ** 3} GB is less than twice the heap ${maximum / 1024 ** 3} GB — the JVM overhead would get the container killed`,
+  );
+  // The template documents the same defaults: `.env` is copied from it, and a
+  // different number there would size the installation differently than the
+  // documentation says.
+  const env = readFileSync(join(root, "deploy/env.example"), "utf8");
+  const documented = (name) => {
+    const match = new RegExp(`^${name}=(.*)$`, "m").exec(env);
+    assert.ok(match, `deploy/env.example names no ${name}`);
+    return match[1].trim();
+  };
+  assert.equal(documented("RCSEARCH_OPENSEARCH_HEAP"), heapDefault("Xmx"), "env.example and the compose default drift apart");
+  assert.equal(documented("RCSEARCH_OPENSEARCH_MEM_LIMIT"), limitDefault[1], "env.example and the compose default drift apart");
+});
+
 test("a workflow that starts the image binds the service to all interfaces", () => {
   // server.host defaults to 127.0.0.1 inside the container; a check from the
   // runner through -p then never connects. compose.example.yml sets 0.0.0.0, a

@@ -24,11 +24,11 @@ then pull the image:
 
 ```bash
 cd myrocketsearch
-# 1. the files of the new release (replace 1.0.2 / v1.0.2 with the new tag)
+# 1. the files of the new release (replace 1.1.0 / v1.1.0 with the new tag)
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/compose.example.yml -o compose.yml
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/env.example -o env.example
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/env.example -o env.example
 
 # 2. keep the image that is running now, for a rollback - before MRS_VERSION in
 #    .env changes
@@ -51,7 +51,7 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:1.0.2 init
+  ghcr.io/papoosoftware/myrocketsearch:1.1.0 init
 
 # 5. switch
 docker compose pull
@@ -67,6 +67,82 @@ walks through that.
 
 Settings in `data.sqlite` and the index survive. The indexer resumes the change
 stream at the stored position.
+
+## 1.0.2 → 1.1.0: new compose file, one `init` run, one Rocket.Chat restart
+
+Fetch `compose.yml` and `env.example` of the new tag (as in the normal case
+above), then run `init` once and `docker compose up -d`.
+
+### The loader in Rocket.Chat
+
+`init` writes the loader call **first** in `Custom_Script_Logged_In` and the
+operator's script after it (before, it appended the loader behind the script —
+and Rocket.Chat runs the whole field as one function, so an error in that script
+kept the magnifier from starting). It also writes non-ASCII characters there as
+`\uXXXX`, because 8.9 announces the script bundle's `Content-Length` in UTF-16
+units and a raw character cuts it. Nothing else about your script changes.
+
+Run `init` as in the normal case (step 4 above) with the new tag. It writes the
+two changed values, restarts Rocket.Chat once (~15 s), and `doctor` then shows
+the bundle as complete. Should the loader not be the field's first statement
+afterwards, the self check says so.
+
+New in the same release: `init` takes `RCSEARCH_TRUST_PROXY` from the proxy
+container it finds in Rocket.Chat's network instead of assuming `loopback` — and
+it replaces a `loopback` that it wrote earlier, because that value was the
+assumption, not your decision. A value you set yourself (including
+`RCSEARCH_TRUST_PROXY=127.0.0.1` for a proxy on the same host, or a range) stays
+untouched. Both `init` and `doctor` note a `First_Channel_After_Login` that keeps
+the start page from showing the search (they never change it).
+
+### Deploy defaults
+
+The first production installation showed three defaults of the compose file that
+do not fit a normal archive. All three are fixed in the new file, and an
+`compose.override.yml` that worked around them can go.
+
+- The search service now carries `RCSEARCH_ROLES=api,agent`. The agent routes
+  exist only with the role `agent`, so with `api` alone the agent could not be
+  switched on in the administration at all — the config route answered 404. The
+  role registers the routes; whether the agent answers is still decided by the
+  switch in the administration (off is the default). An override that only added
+  the role for this reason can be removed.
+- `RCSEARCH_OPENSEARCH_HEAP` (default `1g`) and `RCSEARCH_OPENSEARCH_MEM_LIMIT`
+  (default `2g`) size the search node from `.env`: the heap decides how large an
+  archive the node serves, and the limit has to stay at least twice the heap.
+  Take both values from the new `env.example` into `.env`; an override that
+  raised the heap or `mem_limit` can be replaced by them. For an archive with
+  file texts plan `2g` heap and `4g` limit (`docs/operations.md`, section
+  Memory).
+- The extractor's container limit rose from 512 MB to 2 GB. Text recognition of
+  a scanned document needs about 1 GB, and at the old cap the container was
+  ended by the out-of-memory killer while the extraction ran, so that file's text
+  was missing from the index.
+
+Nothing else changes for an installation: no rebuild of the index, no new
+setting in the administration.
+
+### What people notice
+
+- A search is saved only through **Save search**; it no longer lands in the
+  saved list by itself. Agent runs still keep their entry, and an entry without a
+  search term is named by the first words of the question. Entries saved
+  automatically before stay as they are.
+- Direct messages are named with the other person instead of the room id, in
+  hits, room facet, room filter and export — resolved per person at search time,
+  so the index needs no rebuild.
+- The search page no longer has an **Administration** button; the
+  administration is in Rocket.Chat's administration sidebar (**MyRocketSearch**).
+- With `First_Channel_After_Login` set, the magnifier no longer ends in a loop
+  between the start page and that channel.
+
+### File contents
+
+The extractor's refusals (unsupported type, audio/video without transcription,
+size limits, broken files) are now recorded as "no text" with a reason and
+are not tried again; text and code files with a generic type are read. Run
+`extract` once after the update (`docs/operations.md`) so the files that failed
+before are picked up.
 
 ## From an earlier release: the installation keeps its names and its data
 
@@ -118,9 +194,9 @@ docker volume ls | grep -E 'mrs-opensearch-data|mrs-search-data'   # still there
 
 # 2. the files of the new release, as in the normal case
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/compose.example.yml -o compose.yml
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/env.example -o env.example
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/env.example -o env.example
 
 # 3. one init run: it keeps the name, pins the old volume names and keeps 8080
 docker run --rm -it --network host \
@@ -129,7 +205,7 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:1.0.2 init
+  ghcr.io/papoosoftware/myrocketsearch:1.1.0 init
 
 # 4. the new variables are in .env; set MRS_VERSION to the new tag
 grep -E 'COMPOSE_PROJECT_NAME|RCSEARCH_HOST_PORT|RCSEARCH_(OPENSEARCH|SEARCH)_VOLUME' .env

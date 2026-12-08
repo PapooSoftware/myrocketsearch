@@ -166,7 +166,7 @@ the same filter.
 
 | Input | Meaning |
 |---|---|
-| `in:marketing`, `raum:marketing` or `room:marketing` | only in that room | <!-- lang-de -->
+| `in:marketing`, `raum:marketing` or `room:marketing` | only in that room. A direct message is reached by the other person's user name or display name (one word); a display name with a space, or a group conversation, is reached through the room picker or the room facet | <!-- lang-de -->
 | `#marketing` | short form of `in:marketing`. A word prefixed with `#` counts as a room — put quotes around a number sign meant as text: `"#123"` |
 | `autor:anna` or `from:anna` (also `user:` / `u:`) | only from that person |
 | `@anna` | short form of `autor:anna`. A word prefixed with `@` counts as a person; use quotes for text: `"@all"` |
@@ -210,13 +210,12 @@ there would be without the most restrictive filter — one click to drop it.
 
 ## Administration
 
-People with the administrator role see an **Administration** button in the search
-page header. It opens a separate view; the arrow at the top left leads back to
-the search.
+People with the administrator role reach the search administration through
+Rocket.Chat's own administration: in the **Administration** sidebar, the entry
+**MyRocketSearch** sits at the bottom. The search page itself carries no way
+into the administration (since 1.1.0).
 
-The same way is available inside Rocket.Chat's own administration: in the
-**Administration** sidebar, the entry **MyRocketSearch** sits at the bottom. It
-opens the search administration in the content area of the page you are on —
+The entry opens the search administration in the content area of the page you are on —
 with the same header, spacing and width as inside the search. Rocket.Chat's
 sidebar and top bar stay where they are. The address gains `?mrs=admin`, so a
 reload brings the administration back and the link can be shared. The arrow at
@@ -331,13 +330,21 @@ number.
 
 ## Saved searches
 In the right-hand column, below the facets, there is a **Saved searches**
-block. Every search lands there by itself, about a second after you submit it;
-"Save search" takes the current state immediately. It stores the term, the
-filters and the sort order — at most the last 20 per person, the oldest drops
-out.
+block. A search lands there when you click **Save search** — a search alone does
+not. It stores the term, the filters and the sort order — at most the last 20 per
+person, the oldest drops out. Entries you saved before this behaviour stay in the
+list. Without a term and without a filter there is nothing to save, and the
+button stays off.
+
+An answer of the agent is attached to its entry without a click: after a run the
+entry carries the small agent mark, and the finished round comes back when you
+open it.
 
 Each entry shows the term, the filters as short chips, the time ("2 hours ago")
-and a small mark when an agent answer belongs to it. A click opens that state:
+and a small mark when an agent answer belongs to it. An entry without a term is
+named by the first words of the question it was asked with, shortened with "…";
+"Without search term" stands only on an entry that has neither a term nor a
+question. A click opens that state:
 term and filters are back in the address and the field, and the hits are
 today's. **Refresh search** reloads hits and facets with exactly that state. If an
 agent answer belongs to the entry, it appears above the list as a finished round
@@ -349,7 +356,8 @@ list.
 "Delete history" asks on the first click ("Really delete everything?") and
 empties the whole list on the second.
 
-**What is new?** Behind the term there may be a dot with a number: that many hits
+**What is new?** Behind the label (the term, or the first words of the question)
+there may be a dot with a number: that many hits
 have matched the saved filter since you last looked at the entry. Clicking the
 entry sets the timestamp and the number disappears. The service only counts, it
 stores no hits — if you lose access to a room, the number drops accordingly, and
@@ -367,7 +375,7 @@ If the range ends in the future, the dot keeps counting normally — hits will k
 arriving until then.
 
 A second window of the same login notices a change only on the next load; an
-entry deleted there can come back with the next search. On a narrow window
+entry saved there is missing in this window until then. On a narrow window
 (below 1180 pixels) the standalone page does not show the right-hand column at
 all — saved searches are not reachable there, just like the facets.
 

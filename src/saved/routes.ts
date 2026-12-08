@@ -71,13 +71,25 @@ function idOf(value: string): string {
 /**
  * The key of the computed numbers: the permissions belong in it, so that a
  * withdrawn permission applies immediately; `lastSeen` and the scope, so that
- * every change to the entry recomputes. Hashed like the fingerprint of a
- * search (`queryFingerprint`) — the room ids need not lie in memory.
+ * every change to the entry recomputes. The direct-room labels belong in it as
+ * well: they now decide what `in:<name>` matches, and a renamed counterpart
+ * changes the numbers without touching the room ids. Hashed like the
+ * fingerprint of a search (`queryFingerprint`) — the room ids need not lie in
+ * memory.
  */
 function countSignature(user: UserContext, entries: SavedListItem[]): string {
   const rooms = [...user.allowedRoomIds].sort().join(",");
   const blocked = [...(user.blockedUserIds ?? [])].sort().join(",");
-  const material = [rooms, blocked, ...entries.map((entry) => `${entry.id}@${entry.lastSeen}#${scopeKey(entry)}`)];
+  const labels = [...(user.directRoomLabels ?? new Map())]
+    .map(([rid, label]) => `${rid}=${label.name ?? ""}/${label.fname ?? ""}`)
+    .sort()
+    .join(",");
+  const material = [
+    rooms,
+    blocked,
+    labels,
+    ...entries.map((entry) => `${entry.id}@${entry.lastSeen}#${scopeKey(entry)}`),
+  ];
   return createHash("sha256").update(material.join("|")).digest("hex").slice(0, 32);
 }
 

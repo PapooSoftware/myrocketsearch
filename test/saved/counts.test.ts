@@ -150,6 +150,20 @@ describe("countNewForSaved", () => {
     expect(JSON.stringify(bodies[0])).toContain('{"term":{"is_thread_reply":true}}');
   });
 
+  it("translates a direct room's name into its id, as the list does", async () => {
+    // A direct room has no name in the index; the list resolves `in:<name>` from
+    // the person's subscriptions. Without the same translation the counter would
+    // say 0 where the list shows hits.
+    const { client, bodies } = fakeClient(messages);
+    const withLabels = {
+      ...user,
+      allowedRoomIds: new Set(["r1", "r2", "dm-1"]),
+      directRoomLabels: new Map([["dm-1", { name: "sam", fname: "Sam Beispiel" }]]),
+    };
+    await countNewForSaved({ client, alias: "i" }, withLabels, [item("dm", { q: "Invoice in:sam" })]);
+    expect(JSON.stringify(bodies[0])).toContain('{"terms":{"rid":["dm-1"]}}');
+  });
+
   it("includes the block list in every count", async () => {
     // Access protection, not a filter: blocked persons must not be counted
     // even in the counter.

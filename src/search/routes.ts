@@ -308,7 +308,7 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
     ...(options.names !== undefined ? { names: options.names } : {}),
   });
 
-  app.get(`${options.basePath}/api/search`, async (request) => {
+  app.get(`${options.basePath}/api/search`, async (request, reply) => {
     // The limit for rejected logins sits in AuthService and thus applies on
     // every route: request.ip names the connection.
     const user = await options.auth.resolveUser(request.headers, request.ip);
@@ -318,7 +318,11 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
       throw new HttpError(429, "Too many search requests; please wait a moment.", ERROR_CODES.rateLimited);
     }
     const searchRequest = parseSearchRequest(request.query as Record<string, unknown>);
-    return performSearch(searchDeps(), { user, request: searchRequest });
+    const response = await performSearch(searchDeps(), { user, request: searchRequest });
+    // Personal as the export: the room of a hit is named with the counterpart of
+    // the requesting person, so a shared cache must not reuse the answer.
+    void reply.header("cache-control", "no-store");
+    return response;
   });
 
   app.get(`${options.basePath}/api/search/export`, async (request, reply) => {
@@ -348,7 +352,7 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
     return reply.send(Readable.from(exported.chunks));
   });
 
-  app.get(`${options.basePath}/api/search/suggest`, async (request) => {
+  app.get(`${options.basePath}/api/search/suggest`, async (request, reply) => {
     const user = await options.auth.resolveUser(request.headers, request.ip);
     // Every keystroke fires two queries; without a limit that is an amplifier
     // that every logged-in person can operate without limit.
@@ -356,7 +360,7 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
       throw new HttpError(429, "Too many suggestion requests; please wait a moment.", ERROR_CODES.rateLimited);
     }
     const suggestRequest = parseSuggestRequest(request.query as Record<string, unknown>);
-    return suggestTerms(
+    const response = await suggestTerms(
       {
         client: options.client,
         alias: options.alias,
@@ -365,6 +369,9 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
       },
       { user, request: suggestRequest },
     );
+    // The numbers count what this person may see; the answer is personal.
+    void reply.header("cache-control", "no-store");
+    return response;
   });
 
   app.get(`${options.basePath}/api/status`, async (request) => {
@@ -378,7 +385,7 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
     });
   });
 
-  app.get(`${options.basePath}/api/context/:messageId`, async (request) => {
+  app.get(`${options.basePath}/api/context/:messageId`, async (request, reply) => {
     const user = await options.auth.resolveUser(request.headers, request.ip);
     const { messageId } = request.params as { messageId: string };
     if (messageId.length === 0) throw new HttpError(400, "messageId is invalid.", ERROR_CODES.invalidField);
@@ -399,6 +406,8 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
       before: boundsOf(query.before, "before", 2),
       after: boundsOf(query.after, "after", 2),
     });
+    // The history of a room the person is a member of: personal like the list.
+    void reply.header("cache-control", "no-store");
     return { ...context, terms };
   });
 }

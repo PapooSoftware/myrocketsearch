@@ -25,6 +25,8 @@ import type { Settings } from "../config/settings.ts";
 import type { LangProfile } from "../index/language.ts";
 import { resolveIndexLanguage } from "../index/language.ts";
 import type { SetupSetting } from "./apply.ts";
+import { firstExecutableLine, printableText } from "./apply.ts";
+import { Script } from "node:vm";
 
 /**
  * Blunts foreign errors before they enter a report: a connection string in
@@ -75,6 +77,40 @@ export interface DoctorRocketChat {
   me(): Promise<{ ok: boolean; username?: string; roles?: string[]; error?: string }>;
 }
 
+/**
+ * The script bundle Rocket.Chat builds from the `Custom_Script_*` settings and
+ * serves to the browser — what arrives, not what was written.
+ *
+ * The setting alone says nothing: on production the entry was right and the
+ * bundle was truncated, so no custom script ran at all (08.12.2026).
+ */
+export type ServedScripts =
+  | {
+      ok: true;
+      /** Bytes that arrived. */
+      byteLength: number;
+      /** What the server announced in `Content-Length`, when it named it. */
+      contentLength?: number;
+      /** False when the answer ended before the body was complete. */
+      complete: boolean;
+      text: string;
+    }
+  | { ok: false; hint: string };
+
+/**
+ * Where the reverse proxy answers, when the Docker socket lets the check look:
+ * a container in Rocket.Chat's network that publishes a web port to the host.
+ */
+export type ProxyProbe =
+  | { checked: false; hint: string }
+  | {
+      checked: true;
+      network: string;
+      address?: string;
+      /** Containers that publish a web port there but name themselves as no proxy. */
+      unknown?: string[];
+    };
+
 export interface DoctorInput {
   settings: Settings;
   env: NodeJS.ProcessEnv;
@@ -89,6 +125,8 @@ export interface DoctorInput {
   /** The profile name the index was built with under the alias (K-096). */
   builtLanguage(): Promise<LangProfile | undefined>;
   loaderFetch(): Promise<{ status: number; body: string }>;
+  servedScripts(): Promise<ServedScripts>;
+  proxyAddress(): Promise<ProxyProbe>;
   now?: () => Date;
 }
 
@@ -96,6 +134,77 @@ export interface DoctorInput {
 function text(setting: SetupSetting | undefined): string | undefined {
   if (!setting || setting.found !== true) return undefined;
   return typeof setting.value === "string" ? setting.value : undefined;
+}
+
+/**
+ * Whether the loader call is the first executable line of the field.
+ *
+ * Rocket.Chat runs the field as one function, so only the order decides whether
+ * an error in the operator's script can keep the loader from running. Comments
+ * and a directive prologue cannot throw and do not count.
+ */
+function loaderFirst(script: string, loaderPath: string): boolean {
+  const first = firstExecutableLine(script);
+  return first === undefined || first.includes(loaderPath);
+}
+
+/** The syntax error of a script, or `undefined` when it compiles. */
+function parseError(text: string): string | undefined {
+  try {
+    // Compiles without running: exactly what the browser does before it starts
+    // the bundle.
+    new Script(text);
+    return undefined;
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
+/**
+ * Whether a configured trust entry covers the proxy's address.
+ *
+ * The entry may be the address itself (`172.18.0.2`, also with `/32` as 1.0.2's
+ * guide suggested) or a range the operator named on purpose (`10.0.0.0/8` for the
+ * own network, docs/config.md). A range is a match — but a wide one is reported
+ * as such, because the check exists to catch a trust list that is wider than the
+ * proxy.
+ */
+function trustsAddress(entry: string, address: string): { matches: boolean; wide?: number; invalid?: boolean } {
+  const [raw, prefix] = entry.split("/");
+  if (prefix === undefined) {
+    if (raw !== address) return { matches: false };
+    // `loopback` and the keywords are no addresses: `normaliseTrustProxy` resolves
+    // them, and a bare match is what the operator wrote.
+    return { matches: true };
+  }
+  const width = Number(prefix);
+  const isV6 = address.includes(":");
+  const limit = isV6 ? 128 : 32;
+  // A prefix that cannot exist is no address either: say so instead of matching or
+  // calling the proxy "another address".
+  if (!Number.isInteger(width) || width < 0 || width > limit) return { matches: false, invalid: true };
+  const base = ipv4ToInt(raw ?? "");
+  const probe = ipv4ToInt(address);
+  if (base !== undefined && probe !== undefined && !isV6) {
+    const mask = width === 0 ? 0 : (0xffffffff << (32 - width)) >>> 0;
+    if (((base & mask) >>> 0) !== ((probe & mask) >>> 0)) return { matches: false };
+    return width < 24 ? { matches: true, wide: width } : { matches: true };
+  }
+  if (raw !== address) return { matches: false };
+  return width < 64 ? { matches: true, wide: width } : { matches: true };
+}
+
+/** An IPv4 address as a number, `undefined` when it is no IPv4 address. */
+function ipv4ToInt(address: string): number | undefined {
+  const parts = address.split(".");
+  if (parts.length !== 4) return undefined;
+  let value = 0;
+  for (const part of parts) {
+    const octet = Number(part);
+    if (!Number.isInteger(octet) || octet < 0 || octet > 255) return undefined;
+    value = value * 256 + octet;
+  }
+  return value;
 }
 
 /** The profile an instance language resolves to, or `undefined` when it is no language code. */
@@ -136,22 +245,98 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
   };
 
   // 1. Loader script registered in Rocket.Chat.
+  // P3/P4: the field is one of the three the bundle is built from, so its own
+  // bytes are read here and reused by the bundle check.
+  const SCRIPT_FIELDS = ["Custom_Script_Logged_In", "Custom_Script_Logged_Out", "Custom_Script_On_Logout"];
+  const scripts: Array<{ id: string; value: string }> = [];
   {
     const { setting, error } = await read("Custom_Script_Logged_In");
     const script = text(setting);
     const ok = script !== undefined && script.includes(loaderPath);
+    // Registered is not reachable: the loader must stand FIRST in the field.
+    // Behind the operator's script it only runs if none of their statements
+    // throws — the production case was a ReferenceError in their line 34.
+    const first = ok && script !== undefined ? loaderFirst(script, loaderPath) : true;
     checks.push({
       id: "rocketchat.script",
       title: "Loader script registered in Rocket.Chat",
       ok,
+      ...(ok && !first ? { warn: true } : {}),
       hint: ok
-        ? `Custom_Script_Logged_In loads ${loaderPath}`
+        ? first
+          ? `Custom_Script_Logged_In loads ${loaderPath}`
+          : `Custom_Script_Logged_In loads ${loaderPath}, but not as its first statement. Rocket.Chat runs the field as one function: an error in a statement above the loader keeps the magnifier from starting. Run "npm run setup" (or init) once — the loader moves to the front (docs/install.md).`
         : (error ?? `Custom_Script_Logged_In does not name ${loaderPath}. Set it with "npm run setup" or enter it by hand (docs/install.md).`),
       ...(script === undefined ? {} : { detail: script }),
     });
+    if (script !== undefined) scripts.push({ id: "Custom_Script_Logged_In", value: script });
+  }
+  const unread: string[] = [];
+  for (const id of SCRIPT_FIELDS.slice(1)) {
+    const { setting, error } = await read(id);
+    const value = text(setting);
+    if (value !== undefined) scripts.push({ id, value });
+    // A field that could not be read may carry the characters that cut the
+    // bundle: saying nothing about it would be a green report on a guess.
+    else if (error !== undefined || setting === undefined) unread.push(id);
   }
 
-  // 2. Anchor set on the home page.
+  // 2. The bundle the browser actually receives.
+  {
+    // 8.9 announces `Content-Length` as the number of UTF-16 code units of the
+    // field content and writes the UTF-8 bytes, so every character outside ASCII
+    // makes the served file shorter than announced — the browser cuts it and drops
+    // it. The field itself names the exact loss, without depending on how the
+    // client copes with the mismatch.
+    const short = scripts
+      .map((entry) => ({ id: entry.id, bytes: Buffer.byteLength(entry.value, "utf8") - entry.value.length }))
+      .filter((entry) => entry.bytes > 0);
+    const served = await input.servedScripts();
+    if (!served.ok) {
+      checks.push({
+        id: "rocketchat.bundle",
+        title: "The script bundle the browser receives is complete",
+        ok: false,
+        hint: served.hint,
+      });
+    } else {
+      const announced = served.contentLength;
+      const cut = announced !== undefined && announced !== served.byteLength;
+      const broken = parseError(served.text);
+      const carries = served.text.includes(loaderPath);
+      // What the served file itself shows. A field with characters outside ASCII
+      // that is not yet served (edit without the restart) must not read as if the
+      // browser were already failing.
+      const damaged = cut || !served.complete || broken !== undefined || !carries;
+      const noticeable = short.length > 0 || unread.length > 0;
+      checks.push({
+        id: "rocketchat.bundle",
+        title: "The script bundle the browser receives is complete",
+        ok: !damaged,
+        ...(!damaged && noticeable ? { warn: true } : {}),
+        detail: `${served.byteLength} bytes`,
+        hint:
+          short.length > 0
+            ? `${short.map((entry) => `${entry.id} (${entry.bytes} bytes outside ASCII)`).join(", ")}. Rocket.Chat announces the bundle's length in UTF-16 code units, so each of those bytes is missing from the served file and the browser drops the whole bundle. ` +
+              (damaged
+                ? `Run "npm run setup" (or init) once for \\uXXXX escapes; characters in Custom_Script_Logged_Out and _On_Logout are the operator's — write them by hand (docs/install.md, troubleshooting).`
+                : `The served bundle is complete right now, so the entry is newer than what Rocket.Chat serves — it reads its settings on start. Restart Rocket.Chat, and write the characters as \\uXXXX (setup does that for Custom_Script_Logged_In).`)
+            : unread.length > 0
+              ? `${unread.join(", ")} could not be read, so it is unknown whether a character outside ASCII cuts the bundle. Check the read-only account's access (docs/operations.md, "Self check").`
+              : cut
+                ? `Rocket.Chat announced ${announced} bytes but ${served.byteLength} arrived — a difference of ${Math.abs((announced ?? 0) - served.byteLength)} bytes, so the browser drops the file. A proxy that rewrites or shortens responses is the usual cause (docs/install.md, troubleshooting).`
+                : !served.complete
+                  ? `The answer ended before the body was complete (${served.byteLength} bytes arrived, no Content-Length to compare), so what the browser receives is incomplete. Check the proxy between the service and Rocket.Chat (docs/install.md, step 4).`
+                  : broken !== undefined
+                    ? `The bundle does not parse (${broken}), so the browser drops it and no custom script runs. A truncated or hand-edited Custom_Script_* field is the usual cause (docs/install.md, troubleshooting).`
+                    : !carries
+                      ? `The bundle answers ${served.byteLength} bytes but does not name ${loaderPath}. Either Custom_Script_Logged_In does not carry it, or Rocket.Chat has not been restarted since it was written — it reads its settings on start.`
+                      : `The bundle answers ${served.byteLength} bytes, it parses and it carries ${loaderPath}`,
+      });
+    }
+  }
+
+  // 3. Anchor set on the home page.
   {
     const { setting, error } = await read("Layout_Home_Body");
     const body = text(setting);
@@ -166,7 +351,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     });
   }
 
-  // 3. Anchor visible to everyone.
+  // 4. Anchor visible to everyone.
   {
     const { setting, error } = await read("Layout_Home_Custom_Block_Visible");
     const value = setting?.found === true ? setting.value : undefined;
@@ -181,7 +366,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     });
   }
 
-  // 4. Admin roles of the instance readable (the example query from the card).
+  // 5. Admin roles of the instance readable (the example query from the card).
   {
     if (input.rocketchat === null) {
       checks.push({
@@ -203,7 +388,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     }
   }
 
-  // 5. Language of the instance.
+  // 6. Language of the instance.
   {
     const { setting, error } = await read("Language");
     const language = text(setting);
@@ -236,7 +421,27 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     });
   }
 
-  // 6. Language of the index against the setting (K-096).
+  // 7. Where a fresh login lands (P8).
+  {
+    const { setting, error } = await read("First_Channel_After_Login");
+    const raw = text(setting);
+    const channel = raw === undefined ? undefined : printableText(raw);
+    const taken = channel !== undefined && channel.trim().length > 0;
+    checks.push({
+      id: "rocketchat.firstChannel",
+      title: "A fresh login lands on the home page",
+      ok: channel !== undefined,
+      ...(taken ? { warn: true } : {}),
+      hint:
+        channel === undefined
+          ? (error ?? "First_Channel_After_Login could not be read")
+          : taken
+            ? `First_Channel_After_Login sends a fresh login to "${channel}" instead of the home page; with display mode "home" the search is then not on the start page after login. Clear the setting if the start page should show it (docs/install.md, troubleshooting).`
+            : "First_Channel_After_Login is empty: a fresh login lands on the home page",
+    });
+  }
+
+  // 8. Language of the index against the setting (K-096).
   {
     const configured = settings.index.language;
     let built: LangProfile | undefined;
@@ -300,7 +505,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     }
   }
 
-  // 7. Site URL matches the access (only the host counts).
+  // 9. Site URL matches the access (only the host counts).
   {
     const { setting, error } = await read("Site_Url");
     const siteUrl = text(setting);
@@ -324,7 +529,73 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     });
   }
 
-  // 8. MongoDB reachable and readable.
+  // 10. Trusted proxy address against the proxy container in front (P7).
+  //
+  // A proxy in its own container arrives from that network, so `loopback` names
+  // no proxy at all; such an installation had to set the address by hand. The
+  // lookup needs the Docker socket, which the service container usually does not
+  // have — then this stays a hint, never a red point.
+  {
+    const configured = (input.env.RCSEARCH_TRUST_PROXY ?? "")
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    const named = configured.length === 0 ? "not set" : configured.join(", ");
+    const probe = await input.proxyAddress();
+    if (!probe.checked) {
+      checks.push({
+        id: "server.trustProxy",
+        title: "Forwarded address of the proxy trusted",
+        ok: true,
+        warn: true,
+        hint: `RCSEARCH_TRUST_PROXY is ${named}; whether it still names the proxy could not be checked (${probe.hint}).`,
+      });
+    } else if (probe.address === undefined) {
+      const loopback = configured.length === 0 || configured.includes("loopback");
+      // A container that publishes a web port but names itself as no proxy must
+      // not be reported as "none publishes one".
+      const unknown = probe.unknown ?? [];
+      checks.push({
+        id: "server.trustProxy",
+        title: "Forwarded address of the proxy trusted",
+        ok: true,
+        ...(loopback && unknown.length === 0 ? {} : { warn: true }),
+        hint:
+          unknown.length > 0
+            ? `${unknown.join(", ")} publishes a web port in ${probe.network} but does not look like a proxy, so the check cannot name it; RCSEARCH_TRUST_PROXY is ${named}. If that container is the proxy, set the variable to its address by hand.`
+            : loopback
+              ? `No container in ${probe.network} publishes port 80 or 443: the proxy runs on this host, and RCSEARCH_TRUST_PROXY is ${named}.`
+              : `RCSEARCH_TRUST_PROXY is ${named}, but no container in ${probe.network} publishes port 80 or 443 — check that the address is still the proxy's.`,
+      });
+    } else {
+      const verdicts = configured.map((entry) => trustsAddress(entry, probe.address ?? ""));
+      const matching = verdicts.filter((verdict) => verdict.matches);
+      const matches = matching.length > 0;
+      const invalid = verdicts.some((verdict) => verdict.invalid === true);
+      // The narrowest entry decides: naming a wide range beside the address is
+      // no reason to complain about the range. An entry without a prefix is as
+      // narrow as it gets.
+      const full = (probe.address ?? "").includes(":") ? 128 : 32;
+      const narrowest = Math.max(...matching.map((verdict) => verdict.wide ?? full));
+      const wide = matching.length > 0 && narrowest < (full === 128 ? 64 : 24) ? narrowest : undefined;
+      checks.push({
+        id: "server.trustProxy",
+        title: "Forwarded address of the proxy trusted",
+        ok: true,
+        ...(matches && wide === undefined ? {} : { warn: true }),
+        detail: probe.address,
+        hint: !matches
+          ? invalid
+            ? `RCSEARCH_TRUST_PROXY is ${named} — that is no address or network (a prefix from /0 to /32 for IPv4, /0 to /128 for IPv6). A container that publishes a web port answers at ${probe.address} in ${probe.network}; if it is the proxy, set RCSEARCH_TRUST_PROXY=${probe.address}.`
+            : `A container that publishes a web port answers at ${probe.address} in ${probe.network}, but RCSEARCH_TRUST_PROXY is ${named} — the proxy got another address, or that address belongs to another application. If it is the proxy, set RCSEARCH_TRUST_PROXY=${probe.address} and restart the service.`
+          : wide === undefined
+            ? `A container that publishes a web port answers at ${probe.address} in ${probe.network}; RCSEARCH_TRUST_PROXY names it`
+            : `RCSEARCH_TRUST_PROXY covers the proxy at ${probe.address} in ${probe.network}, but the range is wider than /${wide} — every client in it counts as one connection. Narrow it to the proxy's address (docs/config.md).`,
+      });
+    }
+  }
+
+  // 11. MongoDB reachable and readable.
   {
     const result = await input.mongoReadable();
     checks.push({
@@ -335,7 +606,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     });
   }
 
-  // 9. OpenSearch reachable.
+  // 12. OpenSearch reachable.
   {
     const result = await input.openSearchReachable();
     checks.push({
@@ -346,7 +617,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     });
   }
 
-  // 10. Alias present.
+  // 13. Alias present.
   {
     let holders: string[] = [];
     let error: string | undefined;
@@ -368,7 +639,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     });
   }
 
-  // 11. Loader reachable behind the proxy.
+  // 14. Loader reachable behind the proxy.
   {
     try {
       const response = await input.loaderFetch();
@@ -391,7 +662,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     }
   }
 
-  // 12. Key for stored secrets.
+  // 15. Key for stored secrets.
   {
     const key = input.env.RCSEARCH_SECRET_KEY ?? "";
     const ok = key.trim().length >= 32;
@@ -405,7 +676,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     });
   }
 
-  // 13. Bind address.
+  // 16. Bind address.
   {
     const host = settings.server.host;
     const loopback = host === "127.0.0.1" || host === "::1" || host === "localhost";

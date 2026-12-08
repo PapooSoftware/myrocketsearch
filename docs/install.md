@@ -18,7 +18,7 @@ copied by hand.
 | Database access | Rocket.Chat's MongoDB, reachable from the installer. `init` needs the administrative account once and creates a read-only account of its own; a hosted instance without database access, Rocket.Chat Cloud included, cannot be used |
 | MongoDB | Rocket.Chat's database, running **as a replica set** — without it there are no change streams and only a manual run indexes |
 | Docker | with Compose v2 |
-| Memory | about 2 GB on top of Rocket.Chat: OpenSearch dominates (measured 05.12.2026 with `docker stats --no-stream`: 1.37 GB with a 512 MB heap, so about 2 GB with the 1 GB heap of the example), the service and the indexer take about 65 MB and 60 MB. The `files` profile adds up to 0.5 GB (measured 5 MB idle, 408 MB while text recognition ran on a one-page scan) |
+| Memory | about 2 GB on top of Rocket.Chat for a normal installation: OpenSearch dominates (measured 05.12.2026 with `docker stats --no-stream`: 1.37 GB with a 512 MB heap, so about 2 GB with the 1 GB heap of the example), the service and the indexer take about 65 MB and 60 MB. With the `files` profile plan about 6 GB: the search node wants 2 GB heap and 4 GB limit there (a content extraction over an archive with file texts ended in a 429 at a 1 GB heap), and the extractor adds up to 2 GB (measured 5 MB idle, 408 MB while text recognition ran on a one-page scan) |
 | Reverse proxy | **required**: an address for Rocket.Chat behind a proxy that also routes the search service, path `/rc-search/` under the same address. Without one (`http://host:3000`) put a proxy in front of both — a Caddy container, see `deploy/proxy/caddy.md` |
 
 ## Step 1: the compose file and `init`
@@ -29,7 +29,7 @@ file from the release tag, and one command that fills in everything else:
 ```bash
 mkdir myrocketsearch && cd myrocketsearch
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/compose.example.yml -o compose.yml
 
 docker run --rm -it --network host \
   --user "$(id -u):$(id -g)" \
@@ -37,10 +37,10 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:1.0.2 init
+  ghcr.io/papoosoftware/myrocketsearch:1.1.0 init
 ```
 
-`v1.0.2` is the version in this repository (`CHANGELOG.md` lists the versions); the
+`v1.1.0` is the version in this repository (`CHANGELOG.md` lists the versions); the
 release you install carries its own tag — use the tag you install. Every command
 below runs in this directory, where Compose finds `compose.yml` and `.env` by
 itself.
@@ -95,11 +95,18 @@ The flags around the image have a reason:
   `Layout_Home_Custom_Block_Visible` — directly in Rocket.Chat's database, with
   the MongoDB administrator — and saves the values it found before in
   `setup-backup.json` next to `.env` (mode 600). A script or home page of your own
-  stays: the loader call is appended behind your script (inside its own
-  function), the anchor beside your home page. Only when it wrote something does
+  stays: the loader call stands **first** in the field and your script follows
+  unchanged — Rocket.Chat runs the field as one function, so an error in your
+  script cannot keep the loader from starting. Non-ASCII characters are written
+  as `\uXXXX`: 8.9 announces the bundle's length in UTF-16 units, so a raw
+  character there would cut it and the browser would drop the whole file
+  (`Layout_Home_Body` is HTML and not part of that bundle — it keeps its
+  characters). Only when it wrote something does
   it **restart** the Rocket.Chat container through the Docker socket — Rocket.Chat
   reads its settings on start, so it is unreachable for about 15 seconds, once;
   without the socket it tells you to restart it,
+- it **reads** `First_Channel_After_Login` and tells you when a fresh login lands
+  in a channel instead of the start page — `init` leaves that setting as it is,
 - it takes the instance language from Rocket.Chat and proposes the index language
   (`RCSEARCH_INDEX_LANGUAGE`); a German instance also gets
   `RCSEARCH_UI_LANGUAGE=de`, while any other instance leaves the interface key
@@ -157,7 +164,7 @@ that belong to another installation, exactly as announced.
 
 `MRS_VERSION` in `.env` is the image tag; without it the compose file uses the
 release tag it was downloaded with, and `docker compose pull` fetches exactly that
-reference. It also takes a digest: `MRS_VERSION=1.0.2@sha256:…`
+reference. It also takes a digest: `MRS_VERSION=1.1.0@sha256:…`
 cannot move, not even if the tag is pushed again, and
 `docker image inspect --format '{{index .RepoDigests 0}}'` prints the digest of
 a pulled image.
@@ -197,7 +204,7 @@ It fetches `hyphen-de` and `hunspell-de-de-frami` from the distribution **once**
 and needs network for that; every later start exits immediately, and with any
 other language it does nothing at all (appendix A).
 
-`healthz` returns `{"ok":true,"opensearch":true,"mongo":true,"version":"1.0.2"}`
+`healthz` returns `{"ok":true,"opensearch":true,"mongo":true,"version":"1.1.0"}`
 and answers with 503 as soon as one of the two is unreachable. The field
 `version` names the running release, so an update is checkable without looking
 at the image.
@@ -207,9 +214,9 @@ used to be visible in the Dockerfile of a checkout and are now properties of a
 pulled artifact:
 
 ```bash
-docker image inspect ghcr.io/papoosoftware/myrocketsearch:1.0.2 \
+docker image inspect ghcr.io/papoosoftware/myrocketsearch:1.1.0 \
   --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Config.User}}'
-# → 1.0.2 node
+# → 1.1.0 node
 ```
 
 A locally built image (appendix B) names its version too: `local` unless
@@ -266,12 +273,24 @@ through the reverse proxy that already serves Rocket.Chat — ready-made snippet
 in the repository: `deploy/proxy/apache.md`, `nginx.md`, `traefik.md`,
 `caddy.md`.
 
-`init` writes `RCSEARCH_TRUST_PROXY=loopback`, which is an **assumption**, not a
-discovery: it holds when the proxy runs on the same machine. Runs the proxy in its
-own container network, set the variable to that proxy's concrete address (for
-example `172.18.0.2/32`); otherwise the service ignores `X-Forwarded-For` and its
-per-connection limits apply to the proxy's address for everybody. The self check
-only asks whether the variable is set.
+`init` looks for the proxy through the Docker socket: the one container in
+Rocket.Chat's network that publishes port 80 or 443 **and** names itself as a
+proxy (traefik, nginx, haproxy, caddy, httpd/apache, envoy, …) is the one, and
+its address in that network is written (`RCSEARCH_TRUST_PROXY=172.18.0.4`) — a
+proxy in a container does not arrive from the loopback address. A web port alone
+is no proof, and neither is a second candidate: without the socket, with two
+candidates or with an unrecognised container, it writes
+`RCSEARCH_TRUST_PROXY=loopback` — an **assumption**, not a discovery — and the
+summary names which of the two it wrote (and, for an unrecognised container,
+which one it left alone). Without a fitting value the service ignores
+`X-Forwarded-For` and its per-connection limits apply to the proxy's address for
+everybody (`docs/operations.md`, "Self check" compares the configured address
+with the container it finds).
+
+A proxy on the same host arrives from `127.0.0.1` — write that instead of
+`loopback` if you want the value pinned: `loopback` is the default `init` writes
+and replaces with a discovered address on the next run, `127.0.0.1` is a
+deliberate choice and stays.
 
 ## Step 5: first check
 
@@ -283,7 +302,7 @@ only asks whether the variable is set.
 4. Set one filter (room, person or period) — the address carries the filter and
    the hit count changes.
 5. In the administration area the card **Connection to Rocket.Chat** shows
-   thirteen checks, each green, yellow or red with a hint. The service runs the
+   sixteen checks, each green, yellow or red with a hint. The service runs the
    check on start; **Check again** repeats it. The same report as text is the
    `doctor` call from step 3.
 
@@ -327,6 +346,10 @@ through `.env` or Compose; a write through the API
 | index build fails with a missing word list | `RCSEARCH_INDEX_LANGUAGE=de` and the word list step did not run (appendix); with `en` the word list is not read at all |
 | search returns nothing although messages exist | empty index (`status`), an account without room subscriptions (administrator accounts often have none), or the change stream never ran |
 | loader button is missing | `Custom_Script_Logged_In` contains HTML instead of JavaScript, or the proxy does not serve `/rc-search/static/loader.js` (path truncated?) |
+| the loader button is missing although the entry is right | the script bundle the browser receives is cut: Rocket.Chat 8.9 announces its `Content-Length` in UTF-16 code units, so non-ASCII characters in a `Custom_Script_*` field shorten it and the browser drops the file. `doctor` names the missing bytes and the field; run `init` (or `npm run setup`) once — it writes the characters as `\uXXXX` — and let it restart Rocket.Chat |
+| `doctor` reports the loader is not the field's first statement | the entry was written by 1.0.0–1.0.2, which appended it behind the script. Run `init` once: it moves the loader to the front and restarts Rocket.Chat (a hint, not an error — it only breaks when a statement above it throws) |
+| `doctor` notes that `First_Channel_After_Login` is set | every fresh login lands in that channel instead of `/home`; with display mode `home` the search is then not on the start page. Clear the setting (Administration → Layout) if the start page should show it — neither `init` nor the check changes it |
+| after a `docker compose up -d` the proxy address in `doctor` no longer matches | the proxy container got a new address in Rocket.Chat's network. Set `RCSEARCH_TRUST_PROXY` to the address the hint names and restart the service, or run `init` again |
 | search field in the main area stays empty | `Layout_Home_Custom_Block_Visible` is `false` or `#rc-search-root` is missing from `Layout_Home_Body`; run `init` again |
 | status card: "Loader script written to Rocket.Chat" is red | `init` never ran, or ran against another instance; the hint next to the item names the expected path |
 | status card: "Site URL matches the address of access" is red | `RCSEARCH_LOADER_URL` names a different host than Rocket.Chat's `Site_Url`; both must be the name the browser loads them under |
@@ -343,10 +366,10 @@ come from the same release tag:
 ```bash
 mkdir -p scripts
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/scripts/create-reader-user.sh \
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/scripts/create-reader-user.sh \
   -o scripts/create-reader-user.sh
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/scripts/verify-reader-user.js \
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/scripts/verify-reader-user.js \
   -o scripts/verify-reader-user.js
 ```
 
@@ -354,7 +377,7 @@ curl -fsSL --proto '=https' --proto-redir '=https' \
 
 ```bash
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.0.2/deploy/env.example -o .env
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/env.example -o .env
 chmod 600 .env
 openssl rand -base64 48          # → RCSEARCH_SECRET_KEY
 ```
@@ -499,11 +522,19 @@ profile on later needs a rebuild (`rebuild` then `extract`, `docs/operations.md`
 the content fields enter the index with the current mapping, and a rebuild is what
 writes them for the existing messages.
 
-Memory: the extractor container is capped at 512 MB in the compose file, which is
+Memory: the extractor container is capped at 2 GB in the compose file, which is
 the number to plan with — text recognition loads a model. Measured 05.12.2026
 (`docker stats --no-stream $(docker compose ps -q xberg)`): 5 MB idle, 408 MB for the OCR of a
-one-page scan. A very large or heavily scanned file can reach the cap; raise
-`mem_limit` for such an archive.
+one-page scan. A scanned PDF reached about 1 GB in production, and at the 512 MB
+cap of the previous release the container was ended by the out-of-memory killer
+and the file's text was missing from the index. The input stays bounded by the
+20 MB per file.
+
+Text extraction is also the reason the search node wants more heap with the
+`files` profile: an extraction over an archive with file texts ended in a
+`circuit_breaking_exception` at a 1 GB heap. Raise `RCSEARCH_OPENSEARCH_HEAP` to
+`2g` and `RCSEARCH_OPENSEARCH_MEM_LIMIT` to `4g` in `.env` for such an archive
+(`docs/operations.md`, section Memory).
 
 The required values must all be present **before** any Compose command runs:
 Compose interpolates the whole file, including for a one-shot container and for

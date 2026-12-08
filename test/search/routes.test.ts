@@ -681,3 +681,61 @@ describe("GET /api/status (K-007)", () => {
     await app.close();
   });
 });
+
+/**
+ * The answers of search, suggestions and context are personal: the room of a hit
+ * is named with the counterpart of the requesting person, the numbers count only
+ * what that person may see, and the context is the history of a room they are a
+ * member of. A shared cache must not hand one person's answer to another — the
+ * export and the room list already carry the same header.
+ */
+describe("personal answers are not cacheable", () => {
+  const personal = { "x-user-id": "user-1", "x-auth-token": "good" };
+
+  function contextSource(): MessageSource {
+    const message = (id: string) => ({
+      id,
+      rid: "room-a",
+      ts: "2026-10-01T10:00:00.000Z",
+      text: `Text ${id}`,
+      author: { username: "mira" },
+      hasFile: false,
+    });
+    return {
+      async findMessage(id) {
+        return id === "m2" ? message("m2") : undefined;
+      },
+      async neighbours() {
+        return { before: [message("m1")], after: [message("m3")] };
+      },
+    } as MessageSource;
+  }
+
+  it("the hit list carries cache-control no-store", async () => {
+    const app = buildApp(client(emptyAnswer));
+    const response = await app.inject({ method: "GET", url: "/rc-search/api/search?q=invoice", headers: personal });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    await app.close();
+  });
+
+  it("the suggestions carry cache-control no-store", async () => {
+    const app = buildApp(client(emptyAnswer));
+    const response = await app.inject({
+      method: "GET",
+      url: "/rc-search/api/search/suggest?q=invo",
+      headers: personal,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    await app.close();
+  });
+
+  it("the context carries cache-control no-store", async () => {
+    const app = buildApp(client(emptyAnswer), undefined, undefined, contextSource());
+    const response = await app.inject({ method: "GET", url: "/rc-search/api/context/m2", headers: personal });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    await app.close();
+  });
+});

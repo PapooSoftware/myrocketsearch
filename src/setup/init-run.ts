@@ -12,7 +12,16 @@
 
 import { access, chmod, constants, lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { ANCHOR_HTML, applySetup, loaderScript, mergeAnchor, mergeLoader, type SetupSetting } from "./apply.ts";
+import {
+  ANCHOR_HTML,
+  applySetup,
+  escapeNonAscii,
+  loaderScript,
+  mergeAnchor,
+  mergeLoader,
+  printableText,
+  type SetupSetting,
+} from "./apply.ts";
 import { fileBackupStore } from "./config.ts";
 import {
   applyEnvChanges,
@@ -131,6 +140,8 @@ interface Facts {
   mongoReachHost?: string;
   /** The Rocket.Chat container from the socket; `undefined` when the addresses were entered. */
   container?: string;
+  /** Address of the reverse proxy in that network, when the socket found it (P7). */
+  trustProxy?: string;
   notes: string[];
 }
 
@@ -213,6 +224,7 @@ async function resolveFacts(deps: InitDeps, existing: Map<string, string>, ask: 
         mongo: discovery.mongo,
         ...(discovery.mongoReachHost === undefined ? {} : { mongoReachHost: discovery.mongoReachHost }),
         container: discovery.container,
+        ...(discovery.trustProxy === undefined ? {} : { trustProxy: discovery.trustProxy }),
         notes: discovery.notes,
       };
     } catch (error) {
@@ -471,13 +483,34 @@ function matches(setting: SetupSetting | undefined, wanted: unknown): boolean {
   return JSON.stringify(setting.value) === JSON.stringify(wanted);
 }
 
+/**
+ * The value of `RCSEARCH_TRUST_PROXY`: the discovered proxy address, or what the
+ * file already says.
+ *
+ * `loopback` is the assumption init wrote itself, so a discovered address
+ * replaces it (an installation from 1.0.0-1.0.2 would keep the wrong value
+ * forever). Every other value came from the operator and stays.
+ */
+function trustProxyValue(existing: Map<string, string>, facts: Facts): string {
+  const stored = (existing.get("RCSEARCH_TRUST_PROXY") ?? "").trim();
+  if (facts.trustProxy === undefined) return stored.length === 0 ? "loopback" : stored;
+  return stored.length === 0 || stored === "loopback" ? facts.trustProxy : stored;
+}
+
 export interface RocketChatOutcome {
   lines: string[];
   siteUrl?: string;
   language?: string;
 }
 
-const SETTINGS_READ = ["Layout_Home_Body", "Layout_Home_Custom_Block_Visible", "Custom_Script_Logged_In", "Site_Url", "Language"];
+const SETTINGS_READ = [
+  "Layout_Home_Body",
+  "Layout_Home_Custom_Block_Visible",
+  "Custom_Script_Logged_In",
+  "Site_Url",
+  "Language",
+  "First_Channel_After_Login",
+];
 
 /**
  * The Rocket.Chat part, through Rocket.Chat's own database: the entries are read
@@ -528,6 +561,20 @@ async function ensureRocketChat(
   const language = textOf(values.get("Language"));
   if (siteUrl !== undefined) outcome.siteUrl = siteUrl;
   if (language !== undefined) outcome.language = language;
+
+  // P8: a fresh login that lands in a channel means people do not see the
+  // search on the start page in display mode "home". A hint, never a change —
+  // the setting is the operator's choice.
+  const firstChannel = textOf(values.get("First_Channel_After_Login"));
+  if (firstChannel !== undefined && firstChannel.trim().length > 0) {
+    lines.push(
+      // printableText: the summary goes to the operator's shell, and a CR or ESC
+      // in a Rocket.Chat setting would rewrite the line.
+      `First_Channel_After_Login sends a fresh login to "${printableText(firstChannel)}" instead of the home page; ` +
+        "in display mode \"home\" the search is then not on the start page after login. " +
+        "Clear the setting in Rocket.Chat if the start page should show it — init leaves it as it is (docs/install.md, troubleshooting).",
+    );
+  }
 
   if (settingsFit(values)) {
     lines.push("Rocket.Chat entries already in place (read from the database, nothing written)");
@@ -638,8 +685,10 @@ async function waitForRocketChat(url: string): Promise<void> {
 function settingsFit(values: Map<string, SetupSetting>): boolean {
   const target = setupTarget();
   // The text fields count as in place when merging would not change them: the
-  // loader may stand behind the operator's own script, the anchor beside their
-  // home page (src/setup/apply.ts).
+  // loader stands in front, the anchor beside the operator's home page — and the
+  // script carries the escapes applySetup writes (src/setup/apply.ts). A field
+  // with a raw character outside ASCII would otherwise read as "in place" while
+  // the served bundle is cut.
   const text = (id: string): string | undefined => {
     const setting = values.get(id);
     return setting?.found === true && typeof setting.value === "string" ? setting.value : undefined;
@@ -651,7 +700,7 @@ function settingsFit(values: Map<string, SetupSetting>): boolean {
     mergeAnchor(body, target.anchorHtml) === body &&
     matches(values.get("Layout_Home_Custom_Block_Visible"), target.blockVisible) &&
     script !== undefined &&
-    mergeLoader(script, target.loaderScript) === script
+    escapeNonAscii(mergeLoader(script, target.loaderScript)) === script
   );
 }
 
@@ -991,10 +1040,12 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     ...(pinUiLanguage
       ? [{ key: "RCSEARCH_UI_LANGUAGE", value: keep("RCSEARCH_UI_LANGUAGE", uiLanguage) }]
       : []),
-    // An assumption, not a discovery: the compose example publishes the port on
-    // 127.0.0.1 for a proxy on this host. The doctor accepts 0.0.0.0 only with a
-    // known proxy — see the summary line that names this.
-    { key: "RCSEARCH_TRUST_PROXY", value: keep("RCSEARCH_TRUST_PROXY", "loopback") },
+    // A discovered address when the socket found the proxy container in the
+    // Rocket.Chat network (P7); otherwise the assumption that it runs on this
+    // host. `loopback` was init's own default before, so a discovered address
+    // replaces it — an installation from 1.0.0-1.0.2 would otherwise keep the
+    // wrong value forever. Any other value is the operator's and stays.
+    { key: "RCSEARCH_TRUST_PROXY", value: trustProxyValue(existing, facts) },
   ];
 
   const changes = planEnv(existing, wanted);
@@ -1024,10 +1075,14 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
 
   for (const line of describeChanges(changes)) say(line);
   if (changes.some((change) => change.key === "RCSEARCH_TRUST_PROXY")) {
+    // Named as what it is: a found address and an assumption must not read alike.
     say(
-      "RCSEARCH_TRUST_PROXY=loopback is an assumption: it holds when the reverse proxy runs on this host. " +
-        "A proxy in its own container network arrives from that network — set the variable to the proxy's address " +
-        "(docs/install.md, step 4). The self check only asks whether the variable is set.",
+      facts.trustProxy === undefined
+        ? "RCSEARCH_TRUST_PROXY=loopback is an assumption: it holds when the reverse proxy runs on this host. " +
+            "A proxy in its own container network arrives from that network — set the variable to the proxy's address " +
+            "(docs/install.md, step 4). The self check only asks whether the variable is set."
+        : `RCSEARCH_TRUST_PROXY=${facts.trustProxy} is the address of the container that publishes a web port in ` +
+            `${facts.network} — the proxy in front of Rocket.Chat.`,
     );
   }
   if (changes.length === 0 && obsolete.length === 0 && tightened === undefined) {

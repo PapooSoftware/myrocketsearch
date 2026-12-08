@@ -40,6 +40,8 @@ export interface SavedSearchesProps {
   onOpen: (entry: SavedEntry) => void;
   onRefresh: (entry: SavedEntry) => void;
   onSave: () => void;
+  /** Nothing to save: no term and no filter (1.1.0 point 12). */
+  saveDisabled?: boolean;
   onDelete: (entry: SavedEntry) => void;
   onClearAgent: (entry: SavedEntry) => void;
   /** Clears the whole list of the person. */
@@ -50,10 +52,43 @@ export interface SavedSearchesProps {
   now?: number;
 }
 
-/** Label of an entry: the term, otherwise the hint to the filters. */
+/** Words of the agent question that name an entry without a term. */
+const QUESTION_WORDS = 5;
+/** Upper bound for that label: one long word must not widen the block. */
+const QUESTION_CHARS = 60;
+
+/**
+ * The first words of the question, shortened with "…" when there is more.
+ * Whitespace and line breaks become single spaces. The cut runs over characters
+ * as a reader sees them (grapheme clusters: emoji sequences, flags, combined
+ * accents) and falls back to code points where the runtime cannot segment them.
+ */
+function questionLabel(question: string): string {
+  const words = question.trim().split(/\s+/).filter((word) => word.length > 0);
+  if (words.length === 0) return "";
+  const cut = words.length > QUESTION_WORDS;
+  const label = words.slice(0, QUESTION_WORDS).join(" ");
+  const characters = charactersOf(label);
+  if (characters.length > QUESTION_CHARS) {
+    return `${characters.slice(0, QUESTION_CHARS).join("").trimEnd()}…`;
+  }
+  return cut ? `${label}…` : label;
+}
+
+/** Characters as a reader sees them; code points where the runtime cannot segment. */
+function charactersOf(text: string): string[] {
+  if (typeof Intl.Segmenter === "function") {
+    return [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map((part) => part.segment);
+  }
+  return Array.from(text);
+}
+
+/** Label of an entry: the term, otherwise the first words of the agent question. */
 function labelOf(entry: SavedEntry, t: Translator): string {
   const q = entry.q.trim();
-  return q.length > 0 ? q : t("saved.noQuery");
+  if (q.length > 0) return q;
+  const question = questionLabel(entry.agent?.question ?? "");
+  return question.length > 0 ? question : t("saved.noQuery");
 }
 
 /** The filters of an entry as a short form, in the order of the facets. */
@@ -154,9 +189,20 @@ export function SavedSearches(props: SavedSearchesProps) {
       <div class="rcs-savedbody" id="rcs-saved-body" hidden={!open}>
         {open ? (
           <>
-            <button type="button" class="rcs-savednew" onClick={onSave}>
+            <button
+              type="button"
+              class="rcs-savednew"
+              onClick={onSave}
+              disabled={props.saveDisabled === true}
+              {...(props.saveDisabled === true ? { title: t("saved.nothingToSave") } : {})}
+            >
               <Icon name="plus" />
               {t("saved.save")}
+              {/* A locked button is not focusable; without this text the page
+                  names no reason (as with the "Ask" button). */}
+              {props.saveDisabled === true ? (
+                <span class="rcs-visually-hidden"> – {t("saved.nothingToSave")}</span>
+              ) : null}
             </button>
             {props.error === true ? <p class="rcs-notice rcs-notice--error">{t("saved.error")}</p> : null}
             {entries.length === 0 ? (

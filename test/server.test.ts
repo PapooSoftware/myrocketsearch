@@ -204,6 +204,45 @@ describe("agent routes in the service", () => {
     expect(response.statusCode).toBe(404);
     await app.close();
   });
+
+  it("with the role and the switch off the agent stays off (1.1.0)", async () => {
+    // The release compose now carries the agent role so that the agent can be
+    // switched on at all. The role only registers the routes: a switched-off
+    // agent answers what it answered before — the config says "off" and the run
+    // returns 404. The role must not become a second switch.
+    const signedIn = new AuthService({
+      rcApiUrl: "http://rc.invalid",
+      subscriptions: { roomsFor: async () => new Set() },
+      cacheSeconds: 0,
+      fetchImpl: async () => ({
+        status: 200,
+        json: async () => ({ success: true, _id: "user-1", username: "mira", roles: ["user"] }),
+      }),
+    });
+    const app = buildServer({
+      settings: loadSettings({ RCSEARCH_BASE_PATH: "/rc-search", RCSEARCH_ROLES: "api,agent" }, new MemoryStore()),
+      probes: { openSearch: async () => true, mongo: async () => true },
+      api: {
+        auth: signedIn,
+        search: { search: async () => ({ body: {} }) },
+        messages: { findMessage: async () => undefined, neighbours: async () => ({ before: [], after: [] }) },
+        rooms: { listFor: async () => [], listByIds: async () => [] },
+        agent: {
+          providers: new ProviderStore(new MemoryStore(), { secretKey: "test-secret" }),
+          state: new MemoryStore(),
+          roomTypes: { typesFor: async () => new Map() },
+          threads: { thread: async () => [] },
+        },
+      },
+    });
+    const headers = { "x-user-id": "user-1", "x-auth-token": "good" };
+    const config = await app.inject({ url: "/rc-search/api/agent/config", headers });
+    expect(config.statusCode).toBe(200);
+    expect(config.json()).toEqual({ enabled: false });
+    const run = await app.inject({ method: "POST", url: "/rc-search/api/agent", headers, payload: { question: "x" } });
+    expect(run.statusCode, "the role registers the route, the switch decides the answer").toBe(404);
+    await app.close();
+  });
 });
 
 describe("trustProxy (K-016: address behind the proxy)", () => {

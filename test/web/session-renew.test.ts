@@ -389,11 +389,30 @@ const RESULT = {
   tookMs: 3,
 };
 
+/** The saved entry the mock reports back after a write. */
+const SAVED_ENTRY = {
+  id: "s1",
+  q: "invoice",
+  rooms: [],
+  authors: [],
+  authorsFree: [],
+  after: "",
+  before: "",
+  hasFile: false,
+  threads: "include",
+  sort: "newest",
+  createdAt: "2026-12-03T09:00:00.000Z",
+  updatedAt: "2026-12-03T09:00:00.000Z",
+  lastSeen: "2026-12-03T09:00:00.000Z",
+};
+
 let host: HTMLElement | undefined;
 let searchStatus = 401;
 let searches = 0;
 let savedStatus = 200;
 let savedWrites = 0;
+/** The term of every write, in order — the catch-up must replay the clicked one. */
+let savedScopes: string[] = [];
 
 function stubFetch(): void {
   vi.stubGlobal(
@@ -419,22 +438,17 @@ function stubFetch(): void {
       }
       if (url.includes("/api/admin/me")) return json({ admin: false });
       if (url.includes("/api/saved")) {
-        // Every search lands in the list after 800 ms (K-024): the answer must
-        // carry the entry that it reports back.
-        const entry = {
-          id: "s1",
-          q: "invoice",
-          rooms: [],
-          authors: [],
-          authorsFree: [],
-          after: "",
-          before: "",
-          hasFile: false,
-          threads: "include",
-          sort: "newest",
-          updatedAt: "2026-12-03T09:00:00.000Z",
-        };
-        return init?.method === "POST" ? (savedWrites += 1, savedStatus === 200 ? json({ entry }) : json({ message: "Session invalid or expired." }, 401)) : json({ entries: [] });
+        if (init?.method === "POST") {
+          savedWrites += 1;
+          const body = JSON.parse(String(init.body)) as { state: { q: string } };
+          savedScopes.push(body.state.q);
+          // A rejected write answers like an expired session; the page catches
+          // up once after the renewal.
+          return savedStatus === 200
+            ? json({ entry: { ...SAVED_ENTRY, q: body.state.q } })
+            : json({ message: "Session invalid or expired." }, 401);
+        }
+        return json({ entries: [] });
       }
       if (url.includes("/api/agent/config")) return json({ enabled: false });
       if (url.includes("/api/status")) return json({ lastIndexedAt: null, stream: { lastEventAt: null, idleSeconds: null } });
@@ -459,6 +473,14 @@ async function settle(previousSearches = -1): Promise<void> {
   for (let step = 0; step < 20; step += 1) {
     await tick(100);
     if (searches > previousSearches && !(host?.textContent ?? "").includes("Suche läuft")) return;
+  }
+}
+
+/** Lets the page work until `check` holds, at most three seconds of page time. */
+async function until(check: () => boolean): Promise<void> {
+  for (let step = 0; step < 30; step += 1) {
+    if (check()) return;
+    await tick(100);
   }
 }
 
@@ -488,6 +510,7 @@ describe("Page: renewing the session", () => {
     searches = 0;
     savedStatus = 200;
     savedWrites = 0;
+    savedScopes = [];
     stubFetch();
     vi.useFakeTimers();
     window.history.replaceState(null, "", "/?q=invoice");
@@ -595,23 +618,36 @@ describe("Page: renewing the session", () => {
     expect(container.textContent, "no login notice any more").not.toContain("Bitte in Rocket.Chat anmelden");
   });
 
-  it("catches up on a save rejected with 401 without re-stamping on every renewal", async () => {
-    // The search succeeds, saving the search does not (401). It is
-    // caught up once after the renewal; a later renewal
-    // does not write again, otherwise each of them would set its `updatedAt`.
+  it("catches up a save the person triggered, with the clicked scope", async () => {
+    // A search saves itself no more (1.1.0 point 12); the write happens on the
+    // click of "Suche speichern". Is that write rejected with 401, it is caught up
+    // once after the renewal — with the scope of the click, not with whatever
+    // stands on screen by then.
     searchStatus = 200;
     savedStatus = 401;
-    await show();
+    const container = await show();
     await tick(1_000);
-    expect(savedWrites, "the first write attempt fails").toBe(1);
+    expect(savedWrites, "no write without a click").toBe(0);
+
+    await act(async () => {
+      (container.querySelector(".rcs-savednew") as HTMLButtonElement).click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(savedWrites, "the clicked save is rejected").toBe(1);
+
+    // The person navigates on while the write is rejected.
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("rc-search:apply", { detail: { search: "q=other" } }));
+    });
+    await until(() => searches > 1);
 
     savedStatus = 200;
     refresh();
-    await settle(1);
-    expect(savedWrites, "caught up once after the renewal").toBe(2);
+    await until(() => savedWrites > 1);
+    expect(savedScopes, "the catch-up repeats the clicked scope").toEqual(["invoice", "invoice"]);
 
     refresh();
-    await settle(2);
+    await tick(1_000);
     expect(savedWrites, "no further write after that").toBe(2);
   });
 });

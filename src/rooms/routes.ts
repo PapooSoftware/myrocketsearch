@@ -12,10 +12,11 @@
 
 import type { FastifyInstance } from "fastify";
 import type { Db } from "mongodb";
-import type { AuthService, UserContext } from "../auth/user.ts";
+import type { AuthService, DirectRoomLabel, UserContext } from "../auth/user.ts";
 import { ROOM_COLLECTION } from "../auth/user.ts";
 import { ERROR_CODES, HttpError } from "../http/errors.ts";
 import { countParam, MAX_OFFSET } from "../http/params.ts";
+import { personLabel, USERNAMES_ONLY, type DisplayNames } from "../users/names.ts";
 
 export interface RoomInfo {
   id: string;
@@ -75,12 +76,23 @@ function rankOfName(value: unknown, needle: string): number {
 
 /** Row of the room store as a display value; the name is fname, else name, else id. */
 function toRoomInfo(row: unknown): RoomInfo | undefined {
-  const value = row as { _id?: unknown; name?: unknown; fname?: unknown; t?: unknown };
+  const value = row as { _id?: unknown; name?: unknown; fname?: unknown; t?: unknown; dmLabel?: unknown };
   if (typeof value._id !== "string") return undefined;
   const technical = typeof value.name === "string" && value.name.length > 0 ? value.name : undefined;
-  const name = typeof value.fname === "string" && value.fname.length > 0
-    ? value.fname
-    : (technical ?? value._id);
+  // A direct room has no room name; its label is the counterpart's and is
+  // decided where people are named (src/users/names.ts). The row carries it
+  // ready-made because the ranking above sees the two raw subscription fields.
+  const direct =
+    typeof value.dmLabel === "string" && value.dmLabel.length > 0 ? value.dmLabel : undefined;
+  // For a direct room the document's fname is the concatenation of the
+  // usernames — no fallback to it. Without a label the technical name stays (the
+  // same picture as before), and that only when the person's subscription
+  // carries no username to show.
+  const documentName =
+    value.t === "d"
+      ? (technical ?? value._id)
+      : (typeof value.fname === "string" && value.fname.length > 0 ? value.fname : (technical ?? value._id));
+  const name = direct ?? documentName;
   return {
     id: value._id,
     name,
@@ -131,11 +143,74 @@ export function rankRoomRows(rows: readonly unknown[], needle: string, limit: nu
     .map((entry) => entry.room);
 }
 
+/**
+ * Direct rooms of the person as picker rows.
+ *
+ * The room document says nothing usable about a direct room — its `name` is the
+ * concatenation of the usernames — so the rows come from the person's
+ * subscriptions. Both the username and the display name are matched: whoever
+ * types either should find the room. The shown label follows
+ * `UI_Use_Real_Name` through `personLabel`.
+ *
+ * No cap here: the caller ranks the union with the room documents and only then
+ * cuts to the page size (a cap before the ranking would drop the exact match
+ * behind a crowd of partial ones — the same failure as #42861).
+ */
+export function directRoomRows(
+  labels: ReadonlyMap<string, DirectRoomLabel> | undefined,
+  allowed: ReadonlySet<string>,
+  needle: string,
+  useRealName: boolean,
+): unknown[] {
+  if (labels === undefined || labels.size === 0) return [];
+  const lowered = needle.trim().toLowerCase();
+  if (lowered.length === 0) return [];
+  const rows: unknown[] = [];
+  for (const [rid, label] of labels) {
+    if (!allowed.has(rid)) continue;
+    const matches = [label.name, label.fname].some(
+      (value) => typeof value === "string" && value.length > 0 && value.toLowerCase().includes(lowered),
+    );
+    if (!matches) continue;
+    const shown = personLabel(useRealName, label.fname, label.name);
+    rows.push({
+      _id: rid,
+      t: "d",
+      ...(label.name !== undefined ? { name: label.name } : {}),
+      ...(label.fname !== undefined ? { fname: label.fname } : {}),
+      ...(shown !== undefined ? { dmLabel: shown } : {}),
+    });
+  }
+  return rows;
+}
+
+/**
+ * The row of a direct room, named as the person sees it.
+ *
+ * Everything else stays: the id, the technical key and thereby the position in
+ * the list. A room without a label keeps the document's name (the same picture
+ * as before).
+ */
+export function labelDirectRoom(
+  user: UserContext,
+  room: RoomInfo,
+  useRealName: boolean,
+): RoomInfo {
+  if (room.type !== "d") return room;
+  const label = user.directRoomLabels?.get(room.id);
+  if (label === undefined) return room;
+  const shown = personLabel(useRealName, label.fname, label.name);
+  if (shown === undefined) return room;
+  return { ...room, name: shown, ...(label.name !== undefined ? { key: label.name } : {}) };
+}
+
 export class MongoRoomSource implements RoomSource {
   readonly #db: Db;
+  readonly #names: DisplayNames;
 
-  constructor(db: Db) {
+  constructor(db: Db, options: { names?: DisplayNames } = {}) {
     this.#db = db;
+    this.#names = options.names ?? USERNAMES_ONLY;
   }
 
   async listFor(user: UserContext, query: string, limit: number, offset = 0): Promise<RoomInfo[]> {
@@ -152,7 +227,13 @@ export class MongoRoomSource implements RoomSource {
         .skip(offset)
         .limit(limit)
         .toArray();
-      return rankRoomRows(rows, "", limit);
+      const rooms = rankRoomRows(rows, "", limit);
+      // The row of a direct room stands here with the room document's name — the
+      // concatenation of the usernames. Its own name comes from the person's
+      // subscription; the order and the paging stay untouched.
+      if (user.directRoomLabels === undefined || user.directRoomLabels.size === 0) return rooms;
+      const useRealName = await this.#names.useRealName();
+      return rooms.map((room) => labelDirectRoom(user, room, useRealName));
     }
     // Three stages instead of one unlimited query: exact, start, substring —
     // per stage only as many rows as there are places left. A limit on the
@@ -190,7 +271,22 @@ export class MongoRoomSource implements RoomSource {
         rows.push(row);
       }
     }
-    return rankRoomRows(rows, needle.toLowerCase(), limit);
+    const directRows = directRoomRows(
+      user.directRoomLabels,
+      user.allowedRoomIds,
+      needle,
+      await this.#names.useRealName(),
+    );
+    // Every direct room the person has a label for comes from the subscription
+    // row when the text matches it. Its room document carries only the
+    // concatenation of the usernames ("mirasam") — typing "mira" must not offer
+    // a room whose name is "sam", so the document row does not come back either.
+    const labelled = new Set(user.directRoomLabels?.keys() ?? []);
+    const merged = rows.filter((row) => {
+      const id = (row as { _id?: unknown })._id;
+      return typeof id !== "string" || !labelled.has(id);
+    });
+    return rankRoomRows([...merged, ...directRows], needle.toLowerCase(), limit);
   }
 
   async listByIds(user: UserContext, ids: string[]): Promise<RoomInfo[]> {
@@ -203,10 +299,24 @@ export class MongoRoomSource implements RoomSource {
       .collection(ROOM_COLLECTION)
       .find(filter, { projection: ROOM_PROJECTION })
       .toArray();
-    return rows.flatMap((row) => {
+    const rooms = new Map<string, RoomInfo>();
+    for (const row of rows) {
       const room = toRoomInfo(row);
-      return room === undefined ? [] : [room];
-    });
+      if (room !== undefined) rooms.set(room.id, room);
+    }
+    // A direct room's document name is no name: the chip shows the counterpart
+    // instead — but only for a room that exists. Without a document the click
+    // would find nothing, so no row comes into being (as before).
+    if (user.directRoomLabels !== undefined && user.directRoomLabels.size > 0) {
+      const useRealName = await this.#names.useRealName();
+      for (const rid of wanted) {
+        const label = user.directRoomLabels.get(rid);
+        const existing = rooms.get(rid);
+        if (label === undefined || existing === undefined) continue;
+        rooms.set(rid, labelDirectRoom(user, existing, useRealName));
+      }
+    }
+    return [...rooms.values()];
   }
 }
 

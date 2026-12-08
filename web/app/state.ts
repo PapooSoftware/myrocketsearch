@@ -321,10 +321,15 @@ export function dayKey(iso: string | undefined): string {
 /**
  * The address of a room: `/<type>/<name>`, named as in Rocket.Chat 8.9.
  * `p` is a private room, `d` a direct message, everything else a channel.
+ *
+ * A direct room is opened by its identifier: its name is the counterpart's
+ * display name, and a display name is no address. Links in this form work
+ * (measured against the test system).
  */
 export function roomLink(room: Pick<RoomHit, "rid" | "roomName" | "roomType">): string {
   const prefix = room.roomType === "p" ? "group" : room.roomType === "d" ? "direct" : "channel";
-  return `/${prefix}/${encodeURIComponent(room.roomName ?? room.rid)}`;
+  const target = room.roomType === "d" ? room.rid : room.roomName ?? room.rid;
+  return `/${prefix}/${encodeURIComponent(target)}`;
 }
 
 /** Permalink in the format of Rocket.Chat 8.9 (`/<type>/<name>?msg=<id>`). */

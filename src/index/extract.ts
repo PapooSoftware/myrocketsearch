@@ -39,6 +39,46 @@ export const EXTRACT_MAX_BYTES = 20 * 1024 * 1024;
  */
 export const EXTRACT_MAX_TEXT_CHARS = 1_000_000;
 
+/**
+ * Verdicts of the extractor that are final: the same file fails the same way on
+ * every run (unsupported type, no transcription configured, security limit,
+ * invalid input, unreadable bytes). A message carrying such a file is marked as
+ * processed, otherwise every run would upload the file again.
+ */
+export type ExtractRefusal =
+  | "unsupported-format"
+  | "no-transcription"
+  | "security-limit"
+  | "invalid"
+  | "unreadable";
+
+/**
+ * The final verdicts by their code in the extractor's `errors[]` (xberg 1.x).
+ * Everything else — transport problems, time limits, 5xx, unknown codes — stays a
+ * technical failure and is retried: a code we do not know is no reason to give up
+ * a file's content.
+ */
+export const REFUSAL_BY_CODE: Readonly<Record<number, ExtractRefusal>> = {
+  1001: "unreadable", // parsing
+  1003: "invalid", // validation
+  1010: "unsupported-format",
+  1013: "no-transcription",
+  1016: "security-limit",
+};
+
+/** A file the extractor refuses. The verdict, not the answer body, reaches the caller. */
+export class ExtractionRefusedError extends Error {
+  readonly reason: ExtractRefusal;
+  readonly code: number;
+
+  constructor(code: number, reason: ExtractRefusal) {
+    super(`The extractor cannot read the file (${reason}, code ${code}).`);
+    this.name = "ExtractionRefusedError";
+    this.code = code;
+    this.reason = reason;
+  }
+}
+
 export interface ExtractOptions {
   /** Address of the extractor without a path, e.g. `http://xberg:8000`. */
   endpoint: string;
@@ -110,9 +150,31 @@ export async function extractText(options: ExtractOptions): Promise<string> {
   }
   const first = firstResult(body);
   const content = first?.content;
-  if (typeof content !== "string") throw new Error("The extractor answer is not readable.");
+  if (typeof content !== "string") {
+    const codes = errorCodesOf(body);
+    for (const code of codes) {
+      const reason = REFUSAL_BY_CODE[code];
+      if (reason !== undefined) throw new ExtractionRefusedError(code, reason);
+    }
+    // A code we do not know is retried: it says the file was refused, not why.
+    if (codes.length > 0) throw new Error(`The extractor refused the file (code ${codes[0]}); the run retries it.`);
+    throw new Error("The extractor answer is not readable.");
+  }
   const text = content.trim();
   return text.length > EXTRACT_MAX_TEXT_CHARS ? text.slice(0, EXTRACT_MAX_TEXT_CHARS) : text;
+}
+
+/**
+ * Codes from the `errors[]` of a 1.x answer. Only the code is read: the message
+ * of the extractor can quote file content and must not reach the log.
+ */
+function errorCodesOf(body: unknown): number[] {
+  if (Array.isArray(body)) return [];
+  const errors = (body as { errors?: unknown } | null)?.errors;
+  if (!Array.isArray(errors)) return [];
+  return errors
+    .map((entry) => (entry as { code?: unknown } | null)?.code)
+    .filter((code): code is number => typeof code === "number");
 }
 
 /**

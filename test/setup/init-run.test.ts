@@ -234,7 +234,29 @@ describe("runInit, first run", () => {
 });
 
 describe("runInit, second run", () => {
-  it("counts a loader appended to the operator's script as in place", async () => {
+  it("moves a loader an earlier version appended to the end to the front", async () => {
+    // 1.0.0-1.0.2 appended the loader behind the operator's script. Rocket.Chat
+    // wraps the whole field in one function, so a throwing statement above the
+    // loader kept the magnifier from ever starting (production, 08.12.2026).
+    await withDir(async (dir) => {
+      await runInit(deps({ dir }));
+      const session = new FakeSession({
+        Layout_Home_Body: '<p>Welcome</p>\n<div id="rc-search-root"></div>',
+        Layout_Home_Custom_Block_Visible: true,
+        Custom_Script_Logged_In:
+          "addDarkModeToggle();\n(function(){var s=document.createElement('script');s.src='/rc-search/static/loader.js';s.defer=true;document.head.appendChild(s);})();",
+      });
+
+      await runInit(deps({ dir, openSettings: async () => session }));
+
+      const written = session.writes.filter((entry) => entry.id === "Custom_Script_Logged_In");
+      expect(written, "the field is written once").toHaveLength(1);
+      const script = written[0]?.value as string;
+      expect(script.indexOf("/rc-search/static/loader.js")).toBeLessThan(script.indexOf("addDarkModeToggle();"));
+    });
+  });
+
+  it("counts a loader standing in front of the operator's script as in place", async () => {
     await withDir(async (dir) => {
       await runInit(deps({ dir }));
       const before = await readFile(join(dir, ".env"), "utf8");
@@ -242,7 +264,7 @@ describe("runInit, second run", () => {
         Layout_Home_Body: '<p>Welcome</p>\n<div id="rc-search-root"></div>',
         Layout_Home_Custom_Block_Visible: true,
         Custom_Script_Logged_In:
-          "addDarkModeToggle();\n(function(){var s=document.createElement('script');s.src='/rc-search/static/loader.js';s.defer=true;document.head.appendChild(s);})();",
+          "(function(){var s=document.createElement('script');s.src='/rc-search/static/loader.js';s.defer=true;document.head.appendChild(s);})();\naddDarkModeToggle();",
       });
 
       const result = await runInit(deps({ dir, io: fakeIo(), discover: undefined, openSettings: async () => session }));
@@ -1222,6 +1244,106 @@ describe("runInit writes Rocket.Chat's entries through MongoDB", () => {
       expect(store.writes.length).toBe(3);
       expect(result.summary.join("\n")).toMatch(/restart of Rocket\.Chat failed \(permission denied on the Docker socket\).*restart Rocket\.Chat now/s);
       expect(parseEnvFile(await readFile(join(dir, ".env"), "utf8")).get("RCSEARCH_MONGO_URL")).toBeTruthy();
+    });
+  });
+});
+
+describe("runInit: RCSEARCH_TRUST_PROXY (P7)", () => {
+  it("writes the address of the proxy container found in the network", async () => {
+    // The production proxy is an Apache container in the Rocket.Chat network, so
+    // the request does not arrive from the loopback address; 10.0.0.5 was set
+    // by hand there.
+    await withDir(async (dir) => {
+      const result = await runInit(deps({ dir, discover: async () => ({ ...discovery, trustProxy: "10.0.0.5" }) }));
+
+      const values = parseEnvFile(await readFile(join(dir, ".env"), "utf8"));
+      expect(values.get("RCSEARCH_TRUST_PROXY")).toBe("10.0.0.5");
+      expect(result.summary.join("\n"), "a discovered address is no assumption").not.toMatch(/is an assumption/);
+    });
+  });
+
+  it("keeps loopback and names it as an assumption when no proxy container is seen", async () => {
+    await withDir(async (dir) => {
+      const result = await runInit(deps({ dir }));
+
+      const values = parseEnvFile(await readFile(join(dir, ".env"), "utf8"));
+      expect(values.get("RCSEARCH_TRUST_PROXY")).toBe("loopback");
+      expect(result.summary.join("\n")).toMatch(/is an assumption/);
+    });
+  });
+
+  it("does not call a field with raw non-ASCII in place", async () => {
+    // The loader stands in front (this release's shape), but the operator later
+    // typed an umlaut: the announced Content-Length is short again and the
+    // bundle is cut. init must write the escape, not say "already in place".
+    await withDir(async (dir) => {
+      await runInit(deps({ dir }));
+      const session = new FakeSession({
+        Layout_Home_Body: '<div id="rc-search-root"></div>',
+        Layout_Home_Custom_Block_Visible: true,
+        Custom_Script_Logged_In:
+          "(function(){var s=document.createElement('script');s.src='/rc-search/static/loader.js';s.defer=true;document.head.appendChild(s);})();\n// Kommentar für dich", // lang-de
+      });
+
+      await runInit(deps({ dir, openSettings: async () => session }));
+
+      const written = session.writes.find((entry) => entry.id === "Custom_Script_Logged_In");
+      expect(written, "the field is written").toBeDefined();
+      expect(written?.value as string).toContain("\\u00fc");
+    });
+  });
+
+  it("replaces the loopback it wrote itself with the discovered proxy address", async () => {
+    // 1.0.2 wrote RCSEARCH_TRUST_PROXY=loopback; on the next run the socket sees
+    // the proxy container. Keeping loopback would leave the documented upgrade
+    // path with the wrong value forever.
+    await withDir(async (dir) => {
+      await runInit(deps({ dir }));
+
+      await runInit(deps({ dir, discover: async () => ({ ...discovery, trustProxy: "10.0.0.5" }) }));
+
+      const values = parseEnvFile(await readFile(join(dir, ".env"), "utf8"));
+      expect(values.get("RCSEARCH_TRUST_PROXY")).toBe("10.0.0.5");
+    });
+  });
+
+  it("does not overwrite an address the operator set by hand", async () => {
+    // The operator may know the proxy better than the socket does (another
+    // network, a host address): init only fills the gap.
+    await withDir(async (dir) => {
+      await writeFile(join(dir, ".env"), "RCSEARCH_TRUST_PROXY=10.1.2.3\n", "utf8");
+      await runInit(deps({ dir, discover: async () => ({ ...discovery, trustProxy: "10.0.0.5" }) }));
+
+      const values = parseEnvFile(await readFile(join(dir, ".env"), "utf8"));
+      expect(values.get("RCSEARCH_TRUST_PROXY")).toBe("10.1.2.3");
+    });
+  });
+});
+
+describe("runInit: First_Channel_After_Login (P8)", () => {
+  it("hints at the channel a fresh login lands in and leaves the setting alone", async () => {
+    await withDir(async (dir) => {
+      await runInit(deps({ dir }));
+      const session = new FakeSession({
+        Layout_Home_Body: '<div id="rc-search-root"></div>',
+        Layout_Home_Custom_Block_Visible: true,
+        Custom_Script_Logged_In:
+          "var s=document.createElement('script');s.src='/rc-search/static/loader.js';s.defer=true;document.head.appendChild(s);",
+        First_Channel_After_Login: "willkommen",
+      });
+
+      const result = await runInit(deps({ dir, io: fakeIo(), discover: undefined, openSettings: async () => session }));
+
+      expect(result.summary.join("\n")).toContain("willkommen");
+      expect(result.summary.join("\n")).toMatch(/start page/);
+      expect(session.writes.some((write) => write.id === "First_Channel_After_Login")).toBe(false);
+    });
+  });
+
+  it("says nothing when the setting is empty", async () => {
+    await withDir(async (dir) => {
+      const result = await runInit(deps({ dir }));
+      expect(result.summary.join("\n")).not.toMatch(/First_Channel_After_Login/);
     });
   });
 });

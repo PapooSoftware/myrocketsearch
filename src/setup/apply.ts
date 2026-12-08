@@ -42,7 +42,7 @@ export function loaderScript(basePath: string): string {
  * replaces the old line instead of adding a second loader.
  */
 const OWN_LOADER_LINE =
-  /^[ \t]*(?:\(function\(\)\{)?var s=document\.createElement\('script'\);s\.src='[^'\n]*\/static\/loader\.js';s\.defer=true;document\.head\.appendChild\(s\);(?:\}\)\(\);)?[ \t]*$/;
+  /^[ \t]*(?:\(function\(\)\{)?var s=document\.createElement\('script'\);s\.src='[^'\n]*\/static\/loader\.js';s\.defer=true;document\.head\.appendChild\(s\);(?:\}\)\(\);)?[ \t]*\r?$/;
 
 /** Whether a home body already carries the anchor, in whatever markup. */
 function hasAnchor(body: string): boolean {
@@ -62,15 +62,163 @@ function withoutLoader(script: string): string {
 }
 
 /**
+ * A statement that has to stay the first of the field: a directive prologue
+ * (`"use strict";`). It is no executable line, so the loader may stand behind it —
+ * and must, or the operator's whole script would run non-strict.
+ */
+export function isDirective(line: string): boolean {
+  // A directive prologue is a run of string-literal statements — `"use strict"`
+  // is the one with an effect, `"use asm"`, `"use client"` and its kin are the
+  // same shape and must not end the run. A trailing line comment does not end it.
+  return /^[ \t]*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`]*`)[ \t]*;?[ \t]*(?:\/\/[^\n]*)?\r?$/.test(line);
+}
+
+/**
+ * The field split into what must stay in front of the loader and the rest.
+ *
+ * In front stay blank lines, comments and directive prologues: none of them can
+ * throw, and `"use strict";` loses its meaning as soon as a statement precedes it
+ * — a comment above it does not count as a statement, so the directive stays one.
+ *
+ * A block comment spanning several lines is tracked as such; a line that merely
+ * *contains* code is the rest.
+ */
+function splitPrologue(script: string): { prologue: string[]; rest: string } {
+  const lines = script.split("\n");
+  const prologue: string[] = [];
+  let inBlock = false;
+  let index = 0;
+  for (; index < lines.length; index += 1) {
+    const line = lines[index] as string;
+    // `trim()` also drops a byte order mark, so a directive behind one is still
+    // recognised — and the second run returns the same text.
+    const trimmed = line.trim();
+    if (inBlock) {
+      const end = trimmed.indexOf("*/");
+      if (end === -1) {
+        prologue.push(line);
+        continue;
+      }
+      inBlock = false;
+      // `*/ code` on one line: the line carries a statement.
+      if (trimmed.slice(end + 2).trim().length > 0) break;
+      prologue.push(line);
+      continue;
+    }
+    if (trimmed.length === 0 || trimmed.startsWith("//") || isDirective(trimmed)) {
+      prologue.push(line);
+      continue;
+    }
+    if (trimmed.startsWith("/*")) {
+      const end = trimmed.indexOf("*/", 2);
+      if (end === -1) {
+        prologue.push(line);
+        inBlock = true;
+        continue;
+      }
+      // `/* banner */ code` on one line is a statement, not a prologue.
+      if (trimmed.slice(end + 2).trim().length > 0) break;
+      prologue.push(line);
+      continue;
+    }
+    break;
+  }
+  // A comment that never closes swallows everything after it; the loader must not
+  // land inside it.
+  if (inBlock) return { prologue: [], rest: script };
+  return { prologue, rest: lines.slice(index).join("\n") };
+}
+
+/**
+ * The first line of the field that actually runs — comments and a directive
+ * prologue skipped. `undefined` when nothing runs.
+ */
+export function firstExecutableLine(script: string): string | undefined {
+  const { rest } = splitPrologue(script);
+  const line = rest.split("\n").find((entry) => entry.trim().length > 0);
+  return line === undefined ? undefined : line.trim();
+}
+
+/**
  * The script with the loader. A field without content of its own gets the bare
- * call, exactly as before; a field with the operator's script keeps it in front,
- * unchanged, and gets the call appended inside its own function — its `var s`
- * then cannot overwrite a variable of the operator's script that shares the scope.
+ * call, exactly as before.
+ *
+ * The loader stands FIRST, the operator's script follows unchanged. Rocket.Chat
+ * wraps the whole field in one function (measured on 8.9.1:
+ * `window.addEventListener('Custom_Script_Logged_In', function() { <field> })`),
+ * so a statement that throws in the operator's script stops everything after it —
+ * on production a `ReferenceError` in the operator's line 34 kept the magnifier
+ * from ever starting. Standing in front, the loader survives their error; inside
+ * its own function its `var s` cannot overwrite a variable of their script.
+ *
+ * Comments and a directive prologue stay in front of the loader: they cannot
+ * throw, and moving `"use strict";` down would silently change how the whole
+ * field runs.
+ *
+ * A loader that an earlier version appended behind the script is moved to the
+ * front (it is removed wherever it stands and put back at the top), and the
+ * result is fixed: a second run returns the same text.
  */
 export function mergeLoader(current: string, loader: string): string {
   const own = withoutLoader(current).trimEnd();
   if (own.trim().length === 0) return loader;
-  return `${own}\n(function(){${loader}})();`;
+  const { prologue, rest } = splitPrologue(own);
+  const call = `(function(){${loader}})();`;
+  const head = prologue.join("\n").trimEnd();
+  const tail = rest.trim();
+  const parts = [head, call, tail].filter((part) => part.length > 0);
+  return parts.join("\n");
+}
+
+/**
+ * Every character outside ASCII as a `\uXXXX` escape, astral characters as their
+ * surrogate pair.
+ *
+ * Rocket.Chat 8.9.1 announces `Content-Length` as `content.length` for the script
+ * bundle it builds from the `Custom_Script_*` settings — UTF-16 code units, not
+ * bytes (apps/meteor/server/lib/ui-master/inject.ts:48). Every character outside
+ * ASCII makes the response shorter than announced by its extra UTF-8 bytes, the
+ * browser drops the truncated file and no custom script runs at all (production,
+ * 08.12.2026: 24 such characters, no magnifier).
+ *
+ * In a JavaScript string, comment, template or regular expression the escape
+ * means the same as the character itself, so the script does not change. Only
+ * `Custom_Script_Logged_In` is escaped, not `Layout_Home_Body`: that one is HTML
+ * and is not part of the bundle — there the escape would be printed literally.
+ *
+ * Two edges are handled on purpose:
+ * - A single backslash directly before the character is JavaScript's
+ *   NonEscapeCharacter (`"\q"` has the value `q`: the backslash is dropped). It
+ *   would join the escaping backslash and change the value, so it is consumed.
+ *   An even number of backslashes is a real backslash and stays.
+ * - U+2028 and U+2029 are line terminators: raw inside a `//` comment they end
+ *   it, escaped they do not. A comment that swallowed code stays a comment.
+ */
+export function escapeNonAscii(text: string): string {
+  const escape = (code: number): string => `\\u${code.toString(16).padStart(4, "0")}`;
+  let out = "";
+  let backslashes = 0;
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code > 0x7f && !SPACE_OUTSIDE_ASCII.has(code)) {
+      if (backslashes % 2 === 1) {
+        out = out.slice(0, -1);
+        backslashes -= 1;
+      }
+      if (code <= 0xffff) {
+        out += escape(code);
+      } else {
+        const high = Math.floor((code - 0x10000) / 0x400) + 0xd800;
+        const low = ((code - 0x10000) % 0x400) + 0xdc00;
+        out += `${escape(high)}${escape(low)}`;
+      }
+      backslashes = 0;
+      continue;
+    }
+    out += character;
+    backslashes = character === "\\" ? backslashes + 1 : 0;
+  }
+  return out;
 }
 
 /** The home body with the anchor; an anchor already there stays as it is. */
@@ -95,6 +243,25 @@ function withoutAnchor(body: string, anchor: string): string {
 export interface SetupSetting {
   found: boolean;
   value?: unknown;
+}
+
+/**
+ * A value as a report or a terminal may show it: without control characters.
+ *
+ * The report is printed to a terminal and stored in the administration (`doctor`
+ * hints), and init's summary goes to the operator's shell. A CR or ESC in a
+ * Rocket.Chat setting would rewrite the line it appears on.
+ */
+/**
+ * Whitespace outside ASCII cannot be escaped safely: `\\u00a0` is a string escape,
+ * but outside a string it is a syntax error, and the field is code. These
+ * characters stay as they are — they cost the bundle a byte or two, which the
+ * self check reports.
+ */
+const SPACE_OUTSIDE_ASCII = new Set([0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x202f, 0x205f, 0x3000, 0xfeff]);
+
+export function printableText(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
 }
 
 /** The access to Rocket.Chat that this file needs. */
@@ -144,7 +311,7 @@ function targets(target: SetupTarget, current: Record<string, SetupSetting>): Ar
   return [
     [SETTING_ANCHOR, mergeAnchor(textValue(current[SETTING_ANCHOR]), target.anchorHtml)],
     [SETTING_VISIBLE, target.blockVisible],
-    [SETTING_SCRIPT, mergeLoader(textValue(current[SETTING_SCRIPT]), target.loaderScript)],
+    [SETTING_SCRIPT, escapeNonAscii(mergeLoader(textValue(current[SETTING_SCRIPT]), target.loaderScript))],
   ];
 }
 
@@ -282,8 +449,11 @@ export async function restoreSetup(options: {
     }
     // The text fields come back from their current value, not from the copy: only
     // the loader and the anchor go, and whatever the operator wrote — before or
-    // after the setup — stays. A field that holds nothing but our part was
-    // replaced by an earlier version of this setup; there the copy is the way back.
+    // after the setup — stays. A field that held nothing but our part was
+    // replaced by an earlier version of this setup; there the copy is the way back
+    // and comes back exactly as it was saved — a character outside ASCII in the
+    // backup is written raw again, which is the state before the setup, truncation
+    // and all.
     const now = textValue(await options.client.getSetting(id));
     const own = id === SETTING_SCRIPT ? withoutLoader(now).trimEnd() : withoutAnchor(now, ANCHOR_HTML);
     if (own === now) {

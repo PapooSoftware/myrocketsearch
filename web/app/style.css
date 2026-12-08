@@ -1888,6 +1888,15 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   border-color: var(--rcs-border-strong);
 }
 
+.rcs-savednew:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.rcs-savednew:disabled:hover {
+  border-color: var(--rcs-border);
+}
+
 .rcs-savednew svg {
   width: 14px;
   height: 14px;

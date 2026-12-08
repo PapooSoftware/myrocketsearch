@@ -48,6 +48,18 @@ async function run(
 }
 
 describe("suggestions: terms for the typed start (K-007)", () => {
+  it("translates a direct room's name into its id, as the list does", async () => {
+    // Without the same translation as in the search, a suggestion would count
+    // messages the click on it does not show.
+    const { client, calls } = fakeClient([sample(["Rechnung offen"]), counts([4])]);
+    const withLabels: UserContext = {
+      ...user(["raum-a", "dm-1"]),
+      directRoomLabels: new Map([["dm-1", { name: "sam" }]]),
+    };
+    await suggestTerms({ client, alias: "test" }, { user: withLabels, request: { q: "rech in:sam" } });
+    expect(JSON.stringify(calls[1])).toContain('{"terms":{"rid":["dm-1"]}}');
+  });
+
   it("under three characters there are no suggestions and no request", async () => {
     const { client, calls } = fakeClient([]);
     const response = await run(client, { q: "re" });

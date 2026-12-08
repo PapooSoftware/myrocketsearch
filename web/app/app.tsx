@@ -160,6 +160,29 @@ function scopePatch(entry: SavedEntry): Partial<UIState> {
   };
 }
 
+/**
+ * The same search — everything an entry restores. The sort order is not part of
+ * it (a change of order is the same search) and neither is `authorsFree`: it is
+ * the free text behind an author chip, display only, and always part of
+ * `authors`.
+ */
+function sameSearch(left: SavedScope, right: SavedScope): boolean {
+  const sameList = (a: string[], b: string[]): boolean => {
+    if (a.length !== b.length) return false;
+    const sorted = [...b].sort();
+    return [...a].sort().every((value, index) => value === sorted[index]);
+  };
+  return (
+    left.q === right.q &&
+    left.after === right.after &&
+    left.before === right.before &&
+    left.hasFile === right.hasFile &&
+    left.threads === right.threads &&
+    sameList(left.rooms, right.rooms) &&
+    sameList(left.authors, right.authors)
+  );
+}
+
 /** An entry without a history; the field disappears so that the button does not stay. */
 function withoutAgent(entry: SavedEntry): SavedEntry {
   const copy: SavedEntry = { ...entry };
@@ -214,7 +237,6 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
   const [config, setConfig] = useState<ClientConfig | undefined>();
   /** The first search starts only after the answer of the service. */
   const [configReady, setConfigReady] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
   const [agentConfig, setAgentConfig] = useState<AgentConfig | undefined>();
   const [status, setStatus] = useState<PublicStatus | undefined>();
   const [state, setState] = useState<UIState>(() => parseState(window.location.search));
@@ -277,12 +299,15 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
   /** Counts "refresh search": the search runs anew even with the same state. */
   const [reloadSignal, setReloadSignal] = useState(0);
   /**
-   * The store of the saved search rejected with 401 (card K-027); after
-   * a new login it is caught up once. Without this marker
-   * every renewal would write the entry anew and set its `updatedAt` — the
-   * "recently used" list would then sort by renewals instead of by use.
+   * The scope of a save the person triggered and the store rejected with 401
+   * (card K-027); after a new login it is caught up once, with exactly this
+   * scope and only when the renewed session is the same person. Without this
+   * marker every renewal would write the entry anew and set its `updatedAt` —
+   * the "recently used" list would then sort by renewals instead of by use.
+   * Only one scope is remembered: a second rejected click replaces the first,
+   * as it did before 1.1.0 point 12.
    */
-  const saveNeedsRetry = useRef(false);
+  const saveRetryScope = useRef<{ scope: SavedScope; userId: string | undefined } | null>(null);
 
   /**
    * A quote points to a message that does not stand among the loaded hits:
@@ -371,12 +396,6 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
       .status()
       .then((value) => {
         if (!cancelled) setStatus(value);
-      })
-      .catch(() => undefined);
-    api
-      .adminMe()
-      .then((value) => {
-        if (!cancelled) setIsAdmin(value.admin === true);
       })
       .catch(() => undefined);
     // The saved searches hang on the login; without it the
@@ -582,13 +601,14 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
         setSavedError(false);
       } catch (reason) {
         // Without a login there is nothing to save; that is not an error of the
-        // store and should not appear as one. The entry is caught up
-        // once after a new login (card K-027).
-        if (reason instanceof ApiError && reason.status === 401) saveNeedsRetry.current = true;
-        else setSavedError(true);
+        // store and should not appear as one. The clicked scope is caught up
+        // once after a new login of the same person (card K-027).
+        if (reason instanceof ApiError && reason.status === 401) {
+          saveRetryScope.current = { scope, userId: getTokens().userId };
+        } else setSavedError(true);
       }
     },
-    [api],
+    [api, getTokens],
   );
 
   const openSaved = useCallback(
@@ -706,34 +726,6 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
     [state],
   );
 
-  /**
-   * Every search lands in the list (card K-024). The delay collects the
-   * state changes of one click; without it intermediate states would arise. The
-   * store replaces an entry with the same scope instead of doubling it.
-   */
-  useEffect(() => {
-    if (state.view !== "search" || !configReady) return;
-    if (state.q.trim() === "" && !hasAnyFilter(state)) return;
-    const timer = window.setTimeout(() => {
-      void saveNow(savedScope);
-    }, 800);
-    return () => window.clearTimeout(timer);
-  }, [state, savedScope, configReady, saveNow]);
-
-  /**
-   * After a new login the store catches up a rejected entry.
-   *
-   * Known limit (review 03.12.2026, not blocking): if the
-   * scope changes while a catch-up is pending, both paths write the same
-   * scope — the service replaces it, one write too many remains. The
-   * rejected scope itself is not caught up separately.
-   */
-  useEffect(() => {
-    if (refreshKey === 0 || !saveNeedsRetry.current) return;
-    saveNeedsRetry.current = false;
-    void saveNow(savedScope);
-  }, [refreshKey, saveNow, savedScope]);
-
   /** After an agent run the entry carries its history; the list fetches it. */
   const reloadSaved = useCallback((): void => {
     api
@@ -744,6 +736,33 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
       })
       .catch(() => undefined);
   }, [api]);
+
+  /**
+   * After a new login the store catches up a save the person triggered by click
+   * (1.1.0 point 12: a search no longer lands in the list by itself). Written is
+   * the scope of that click, not the one that stands on screen by now — and only
+   * when the renewed session belongs to the same person: after a change of
+   * account in this window the remembered scope is somebody else's search.
+   */
+  useEffect(() => {
+    const pending = saveRetryScope.current;
+    if (refreshKey === 0 || pending === null) return;
+    saveRetryScope.current = null;
+    if (pending.userId !== getTokens().userId) return;
+    void saveNow(pending.scope).then(() => reloadSaved());
+  }, [refreshKey, saveNow, reloadSaved, getTokens]);
+
+  /**
+   * "Refresh search" and the highlight belong to the entry that matches the
+   * address. A clicked save marks its entry; without this effect the mark would
+   * stay on it while the person searches on (1.1.0 point 12).
+   */
+  useEffect(() => {
+    if (savedActive === undefined) return;
+    const entry = saved.find((item) => item.id === savedActive);
+    if (entry === undefined || sameSearch(entry, savedScope)) return;
+    setSavedActive(undefined);
+  }, [savedActive, saved, savedScope]);
 
   // The loader reports the state from the client page's address: forward/back,
   // reload and a shared link thus arrive in the frame.
@@ -1255,6 +1274,7 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
           onOpen={openSaved}
           onRefresh={refreshSaved}
           onSave={() => void saveNow(savedScope)}
+          saveDisabled={state.q.trim() === "" && !hasAnyFilter(state)}
           onDelete={(entry) => void deleteSaved(entry)}
           onClearAgent={(entry) => void clearSavedAgent(entry)}
           onClearAll={() => void clearSavedAll()}
@@ -1339,11 +1359,6 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
                   <Icon name="help" />
                   <span class="rcs-btntext">{t("app.help")}</span>
                 </button>
-                {isAdmin ? (
-                  <button type="button" class="rcs-button rcs-button--ghost" onClick={() => navigate({ view: "admin" })}>
-                    {t("app.admin")}
-                  </button>
-                ) : null}
                 {state.embed === "overlay" ? (
                   <button
                     type="button"

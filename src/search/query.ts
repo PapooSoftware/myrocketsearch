@@ -20,7 +20,7 @@
  */
 
 import { createHash } from "node:crypto";
-import type { UserContext } from "../auth/user.ts";
+import type { DirectRoomLabel, UserContext } from "../auth/user.ts";
 import { ERROR_CODES, HttpError } from "../http/errors.ts";
 import { personLabel, USERNAMES_ONLY, type DisplayNames } from "../users/names.ts";
 import { codeWordValue, hasCodeChars } from "./code.ts";
@@ -211,6 +211,12 @@ export interface FilterSpec {
   requestedRoomIds?: string[];
   /** Room names from `in:` and its German alias (`GERMAN_ALIASES.room`). */
   roomNames?: string[];
+  /**
+   * Room ids of the person's direct rooms that the typed `in:<name>` names
+   * (release 1.1.0, point 9). A direct room has no name of its own, so the name
+   * has to be translated into the id it stands for.
+   */
+  roomIds?: string[];
   authors?: string[];
   /**
    * Mentioned people (`mentions:`/`erwaehnt:`). Already resolved: for
@@ -231,6 +237,11 @@ export interface FilterSpec {
    * not in `filterClauses`.
    */
   excludeRoomNames?: string[];
+  /**
+   * Room ids of the person's direct rooms that `-in:<name>` names — the same
+   * translation as with the positive filter.
+   */
+  excludeRoomIds?: string[];
   /** `-autor:`/`-from:`/`-user:`/`-u:`: resolved names. */
   excludeAuthors?: string[];
   /** `-mentions:`/`-erwaehnt:`. */
@@ -490,8 +501,21 @@ export function filterClauses(filters: FilterSpec): Array<{ name: string; clause
   if (filters.requestedRoomIds !== undefined && filters.requestedRoomIds.length > 0) {
     clauses.push({ name: "rooms", clause: terms(filters.requestedRoomIds) });
   }
-  if (filters.roomNames !== undefined && filters.roomNames.length > 0) {
-    clauses.push({ name: "in", clause: { terms: { room_name: filters.roomNames } } });
+  if ((filters.roomNames ?? []).length > 0 || (filters.roomIds ?? []).length > 0) {
+    // One clause, not two: a name can denote a channel and a direct room of the
+    // same person at once ("in:sam"), and an AND of name and id would intersect
+    // the two into nothing. The `should` is the union, as `in:` promises.
+    const should: Record<string, unknown>[] = [];
+    if ((filters.roomNames ?? []).length > 0) {
+      should.push({ terms: { room_name: filters.roomNames } });
+    }
+    if ((filters.roomIds ?? []).length > 0) {
+      should.push(terms([...(filters.roomIds ?? [])].sort()));
+    }
+    clauses.push({
+      name: "in",
+      clause: should.length === 1 ? (should[0] as Record<string, unknown>) : { bool: { should, minimum_should_match: 1 } },
+    });
   }
   const authors = authorFilter(filters.authors ?? []);
   if (authors) clauses.push({ name: "authors", clause: authors });
@@ -886,6 +910,9 @@ export function negatedFilterQuery(filters: FilterSpec): Record<string, unknown>
   const out: Record<string, unknown>[] = [];
   if (filters.excludeRoomNames !== undefined && filters.excludeRoomNames.length > 0) {
     out.push({ terms: { room_name: filters.excludeRoomNames } });
+  }
+  if (filters.excludeRoomIds !== undefined && filters.excludeRoomIds.length > 0) {
+    out.push(terms([...filters.excludeRoomIds].sort()));
   }
   const authors = authorFilter(filters.excludeAuthors ?? []);
   if (authors !== undefined) out.push(authors);
@@ -1332,6 +1359,10 @@ function roomHitsAggregation(parsed: ParsedQuery, filters: FilterSpec): Record<s
   if (filters.excludeRoomNames !== undefined && filters.excludeRoomNames.length > 0) {
     mustNot.push({ terms: { room_name: filters.excludeRoomNames } });
   }
+  // A direct room is removed by its id — it carries no name in the index.
+  if (filters.excludeRoomIds !== undefined && filters.excludeRoomIds.length > 0) {
+    mustNot.push(terms([...filters.excludeRoomIds].sort()));
+  }
   // Rights, filters and `-wort` apply to every branch individually: the
   // aggregation stands `global` and does not see the hit set of the search.
   const scoped = (must: Record<string, unknown>[]): Record<string, unknown> => ({
@@ -1413,6 +1444,10 @@ export function queryFingerprint(input: {
       : {}),
     roomNames: input.filters.roomNames ?? [],
     requestedRoomIds: [...(input.filters.requestedRoomIds ?? [])].sort(),
+    // The ids the room names stand for in a direct room: they change when the
+    // room is created or renamed, so an old page position belongs to another
+    // search.
+    ...((input.filters.roomIds ?? []).length > 0 ? { roomIds: [...(input.filters.roomIds ?? [])].sort() } : {}),
     authors: [...(input.filters.authors ?? [])].sort(),
     // Only when set (like `pinned`): otherwise every open page would get a new
     // fingerprint on deploy and the first "more hits" request a 400.
@@ -1438,6 +1473,9 @@ export function queryFingerprint(input: {
     // different search than one without.
     ...(input.filters.excludeRoomNames !== undefined && input.filters.excludeRoomNames.length > 0
       ? { excludeRoomNames: [...input.filters.excludeRoomNames].sort() }
+      : {}),
+    ...((input.filters.excludeRoomIds ?? []).length > 0
+      ? { excludeRoomIds: [...(input.filters.excludeRoomIds ?? [])].sort() }
       : {}),
     ...(input.filters.excludeAuthors !== undefined && input.filters.excludeAuthors.length > 0
       ? { excludeAuthors: [...input.filters.excludeAuthors].sort() }
@@ -1618,7 +1656,39 @@ function highlightFragmentsOf(raw: RawHit): Record<string, string[]> {
   return out;
 }
 
-function mapHit(raw: RawHit, terms: string[], useRealName: boolean): SearchHit {
+/**
+ * The name a person sees for a room.
+ *
+ * A direct room has no name of its own: the index carries the concatenation of
+ * the usernames ("mirasam") or, on some installations, nothing at all. The only
+ * truthful name is the person's own view of the room, from their subscription —
+ * and that is per viewer, so it is resolved here and never written into the
+ * index, which serves every viewer with one document.
+ *
+ * For every other room type the indexed name stays.
+ */
+export function roomNameOf(
+  user: UserContext,
+  useRealName: boolean,
+): (rid: string, roomType: string | undefined, indexed: string | undefined) => string | undefined {
+  const labels = user.directRoomLabels;
+  if (labels === undefined || labels.size === 0) {
+    return (_rid, _roomType, indexed) => indexed;
+  }
+  return (rid, roomType, indexed) => {
+    if (roomType !== "d") return indexed;
+    const label = labels.get(rid);
+    if (label === undefined) return indexed;
+    return personLabel(useRealName, label.fname, label.name) ?? indexed;
+  };
+}
+
+function mapHit(
+  raw: RawHit,
+  terms: string[],
+  useRealName: boolean,
+  roomName: (rid: string, roomType: string | undefined, indexed: string | undefined) => string | undefined,
+): SearchHit {
   const source = raw._source ?? {};
   const { snippet, contentFile } = snippetOf(source, terms, highlightFragmentsOf(raw));
   const username = stringOrUndefined(source.u_username);
@@ -1635,10 +1705,10 @@ function mapHit(raw: RawHit, terms: string[], useRealName: boolean): SearchHit {
     isThreadReply: source.is_thread_reply === true,
   };
   if (contentFile !== undefined) hit.contentFile = contentFile;
-  const roomName = stringOrUndefined(source.room_name);
-  if (roomName !== undefined) hit.roomName = roomName;
   const roomType = stringOrUndefined(source.room_type);
   if (roomType !== undefined) hit.roomType = roomType;
+  const shownRoom = roomName(hit.rid, roomType, stringOrUndefined(source.room_name));
+  if (shownRoom !== undefined) hit.roomName = shownRoom;
   const ts = isoOrUndefined(source.ts);
   if (ts !== undefined) hit.ts = ts;
   const editedAt = isoOrUndefined(source.edited_at);
@@ -1663,6 +1733,7 @@ function mapHit(raw: RawHit, terms: string[], useRealName: boolean): SearchHit {
 function facetsOf(
   aggregations: Record<string, unknown> | undefined,
   useRealName: boolean,
+  roomName: (rid: string, roomType: string | undefined, indexed: string | undefined) => string | undefined,
 ): { rooms: Facet[]; authors: Facet[] } {
   const read = (name: string, label: (first: RawHit | undefined, key: string) => string | undefined): Facet[] => {
     const bucket = (aggregations?.[name] as { buckets?: unknown } | undefined)?.buckets;
@@ -1679,7 +1750,9 @@ function facetsOf(
     });
   };
   return {
-    rooms: read("rooms", (first) => stringOrUndefined(first?._source?.room_name)),
+    rooms: read("rooms", (first, key) =>
+      roomName(key, stringOrUndefined(first?._source?.room_type), stringOrUndefined(first?._source?.room_name)),
+    ),
     // The key of the people facet is the username; the name next to it follows the
     // same rule as the hit row.
     authors: read("authors", (first, key) => personLabel(useRealName, stringOrUndefined(first?._source?.u_name), key)),
@@ -1694,7 +1767,11 @@ function facetsOf(
  * drops out — otherwise a row without a snippet would arise, and a hit document
  * from a foreign response would become a room row.
  */
-function roomHitsOf(aggregations: Record<string, unknown> | undefined, terms: string[]): RoomHit[] {
+function roomHitsOf(
+  aggregations: Record<string, unknown> | undefined,
+  terms: string[],
+  roomName: (rid: string, roomType: string | undefined, indexed: string | undefined) => string | undefined,
+): RoomHit[] {
   const group = aggregations?.room_hits as Record<string, unknown> | undefined;
   const out: RoomHit[] = [];
   const seen = new Set<string>();
@@ -1710,10 +1787,10 @@ function roomHitsOf(aggregations: Record<string, unknown> | undefined, terms: st
       if (text === undefined) continue;
       seen.add(bucket.key);
       const roomHit: RoomHit = { rid: bucket.key, snippet: buildSnippet(text, terms), field };
-      const roomName = stringOrUndefined(source.room_name);
-      if (roomName !== undefined) roomHit.roomName = roomName;
       const roomType = stringOrUndefined(source.room_type);
       if (roomType !== undefined) roomHit.roomType = roomType;
+      const shownRoom = roomName(bucket.key, roomType, stringOrUndefined(source.room_name));
+      if (shownRoom !== undefined) roomHit.roomName = shownRoom;
       out.push(roomHit);
     }
   }
@@ -1852,6 +1929,32 @@ async function relaxationOf(
 }
 
 /**
+ * The direct rooms a typed room name denotes, as room ids.
+ *
+ * A direct room carries no name in the index, so `in:<name>` cannot reach it by
+ * name. The translation happens here, from the person's own labels: an exact,
+ * case-insensitive match on the counterpart's username or display name. A name
+ * with a space is not reachable through `in:` at all — the parser takes no
+ * quoted filter values (documented scope; the picker and the facet chip reach
+ * such a room by its id).
+ */
+export function directRoomIdsOf(
+  names: readonly string[],
+  labels: ReadonlyMap<string, DirectRoomLabel> | undefined,
+): string[] {
+  if (labels === undefined || labels.size === 0) return [];
+  const wanted = new Set(names.map((name) => name.trim().toLowerCase()).filter((name) => name.length > 0));
+  if (wanted.size === 0) return [];
+  const ids: string[] = [];
+  for (const [rid, label] of labels) {
+    if ([label.name, label.fname].some((value) => typeof value === "string" && wanted.has(value.toLowerCase()))) {
+      ids.push(rid);
+    }
+  }
+  return ids.sort();
+}
+
+/**
  * Everything search and export do together from one request: interpret the search
  * line, build the filters, determine the sort.
  *
@@ -1953,6 +2056,14 @@ export async function prepareSearch(deps: SearchDeps, options: PerformOptions): 
     ]),
   ];
   const negatedHas = parsed.negatedHas ?? [];
+  // A direct room has no name in the index: the typed name is translated into
+  // the ids the person's own subscriptions carry. Only rooms inside the current
+  // permission set count — a label must not widen anything.
+  const permitted = new Set(allowedRoomIds);
+  const directRoomIds = directRoomIdsOf(parsed.rooms, options.user.directRoomLabels).filter((id) => permitted.has(id));
+  const excludedDirectRoomIds = directRoomIdsOf(parsed.negatedRooms ?? [], options.user.directRoomLabels).filter(
+    (id) => options.user.allowedRoomIds.has(id),
+  );
 
   const filters: FilterSpec = {
     // The access control always stands: all allowed rooms.
@@ -1969,6 +2080,7 @@ export async function prepareSearch(deps: SearchDeps, options: PerformOptions): 
       ? { requestedRoomIds: allowedRoomIds }
       : {}),
     ...(parsed.rooms.length > 0 ? { roomNames: parsed.rooms.map((name) => name.toLowerCase()) } : {}),
+    ...(directRoomIds.length > 0 ? { roomIds: directRoomIds } : {}),
     ...(authorFilterValues.length > 0 ? { authors: authorFilterValues } : {}),
     ...(mentioned.length > 0 ? { mentions: mentioned } : {}),
     ...(after !== undefined ? { after } : {}),
@@ -1984,6 +2096,7 @@ export async function prepareSearch(deps: SearchDeps, options: PerformOptions): 
     ...(parsed.negatedRooms !== undefined && parsed.negatedRooms.length > 0
       ? { excludeRoomNames: parsed.negatedRooms.map((name) => name.toLowerCase()) }
       : {}),
+    ...(excludedDirectRoomIds.length > 0 ? { excludeRoomIds: excludedDirectRoomIds } : {}),
     ...(excludeAuthors.length > 0 ? { excludeAuthors } : {}),
     ...(excludeMentions.length > 0 ? { excludeMentions } : {}),
     ...(negatedHas.includes("file") ? { excludeFile: true } : {}),
@@ -2036,7 +2149,8 @@ export async function performSearch(deps: SearchDeps, options: PerformOptions): 
   // Once per request, cached in the reader: the setting decides how people are
   // named.
   const useRealName = await (deps.names ?? USERNAMES_ONLY).useRealName();
-  const facets = facetsOf(result.aggregations, useRealName);
+  const roomName = roomNameOf(options.user, useRealName);
+  const facets = facetsOf(result.aggregations, useRealName, roomName);
 
   const exactTotal = (() => {
     const bucket = result.aggregations?.exact as { doc_count?: unknown } | undefined;
@@ -2045,12 +2159,12 @@ export async function performSearch(deps: SearchDeps, options: PerformOptions): 
 
   // Room rows stand next to the hit list; they change neither its number nor the
   // facets.
-  const roomHits = roomHitsOf(result.aggregations, terms);
+  const roomHits = roomHitsOf(result.aggregations, terms, roomName);
   const roomsTotal = roomHitsTotalOf(result.aggregations);
 
   const response: SearchResponse = {
     total,
-    hits: rawHits.map((hit) => mapHit(hit, terms, useRealName)),
+    hits: rawHits.map((hit) => mapHit(hit, terms, useRealName, roomName)),
     facets,
     warnings,
     tookMs: Math.round((performance.now() - started) * 10) / 10,

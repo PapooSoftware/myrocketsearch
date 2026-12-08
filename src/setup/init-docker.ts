@@ -90,6 +90,12 @@ export interface DockerDiscovery {
   mongoReachHost?: string;
   /** The Rocket.Chat container (id), for the restart after the settings changed. */
   container: string;
+  /**
+   * Address of the reverse proxy in the Rocket.Chat network, when exactly one
+   * container there publishes a web port — the value `RCSEARCH_TRUST_PROXY`
+   * needs, because a proxy in a container does not arrive from loopback.
+   */
+  trustProxy?: string;
   /** Notes for the summary: what was found and what was assumed. */
   notes: string[];
 }
@@ -134,6 +140,104 @@ async function getJson<T>(request: DockerRequest, path: string): Promise<T> {
 }
 
 /** The network a container is in that also carries the given name as alias. */
+
+/** A container that publishes a web port to the host and sits in the network. */
+export interface ProxyCandidate {
+  address: string;
+  name: string;
+}
+
+/** The ports a reverse proxy publishes to the host. */
+const PROXY_PORTS = new Set([80, 443]);
+
+/**
+ * Image and service names that serve as a reverse proxy in front of a web app.
+ *
+ * A container that publishes port 80 is not a proxy by that alone — a Grafana, an
+ * older Rocket.Chat, any web app qualifies. Trusting its forwarded address would
+ * turn `X-Forwarded-For` into a free pass past the per-connection limits, so the
+ * address is only taken when the container names itself as one of these.
+ */
+const PROXY_HINTS = [
+  "traefik",
+  "nginx",
+  "openresty",
+  "tengine",
+  "haproxy",
+  "caddy",
+  "httpd",
+  "apache",
+  "envoy",
+  "varnish",
+  "lighttpd",
+  "swag",
+  "kong",
+  "pound",
+];
+
+function looksLikeProxy(entry: ContainerSummary): boolean {
+  const words = [entry.Image ?? "", entry.Labels?.["com.docker.compose.service"] ?? "", nameOf(entry)]
+    .join(" ")
+    .toLowerCase();
+  return PROXY_HINTS.some((hint) => words.includes(hint));
+}
+
+/** What a network said about the containers that publish a web port in it. */
+export interface ProxyLookup {
+  /** Containers with an address in the network that publish 80 or 443 and look like a proxy. */
+  proxies: ProxyCandidate[];
+  /** The same, but not recognisable as a proxy — named so the caller can say so. */
+  unknown: string[];
+}
+
+async function proxiesIn(
+  request: DockerRequest,
+  containers: ContainerSummary[],
+  network: string,
+  skip: Set<string>,
+): Promise<ProxyLookup> {
+  const publishing = containers.filter(
+    (entry) =>
+      !skip.has(entry.Id) &&
+      (entry.Ports ?? []).some((port) => port.PublicPort !== undefined && PROXY_PORTS.has(port.PublicPort)),
+  );
+  const proxies: ProxyCandidate[] = [];
+  const unknown: string[] = [];
+  for (const entry of publishing) {
+    let address = "";
+    try {
+      const detail = await getJson<ContainerDetail>(request, `/containers/${entry.Id}/json`);
+      address = detail.NetworkSettings?.Networks?.[network]?.IPAddress ?? "";
+    } catch {
+      // A container that vanished between the listing and the detail is no
+      // candidate; its address would be a guess.
+      continue;
+    }
+    if (address.length === 0) continue;
+    if (looksLikeProxy(entry)) proxies.push({ address, name: nameOf(entry) });
+    else unknown.push(nameOf(entry));
+  }
+  return { proxies, unknown };
+}
+
+/**
+ * The reverse proxies in front of an installation, and the containers that
+ * publish a web port without naming themselves as one.
+ *
+ * More than one candidate is no answer — the caller says so instead of taking
+ * the first. The installation's own containers (Rocket.Chat, MongoDB) are never
+ * candidates, however they publish their ports.
+ */
+export async function proxyLookup(request: DockerRequest, network: string): Promise<ProxyLookup> {
+  const containers = await getJson<ContainerSummary[]>(request, "/containers/json");
+  const own = new Set(containers.filter((entry) => isRocketChat(entry) || isMongo(entry)).map((entry) => entry.Id));
+  return proxiesIn(request, containers, network, own);
+}
+
+/** Only the candidates, for the callers that do not need to name the rest. */
+export async function proxyCandidates(request: DockerRequest, network: string): Promise<ProxyCandidate[]> {
+  return (await proxyLookup(request, network)).proxies;
+}
 
 /**
  * Finds the installation and answers the questions `init` would otherwise ask.
@@ -209,6 +313,33 @@ export async function discoverInstallation(
   ];
   if (ip.length === 0) notes.push("the container has no IP on that network; init reaches it by the service name");
 
+  // P7: a proxy in its own container does not arrive from loopback. The one
+  // container in this network that publishes a web port AND names itself as a
+  // proxy is the one; two are no answer, and a web port alone is no proof.
+  const lookup = await proxiesIn(
+    request,
+    containers,
+    network,
+    new Set([candidate.Id, ...(mongoContainer === undefined ? [] : [mongoContainer.id])]),
+  );
+  const proxy = lookup.proxies.length === 1 ? lookup.proxies[0] : undefined;
+  if (proxy !== undefined) {
+    notes.push(`the reverse proxy is ${proxy.name} at ${proxy.address} in ${network}; RCSEARCH_TRUST_PROXY gets that address`);
+    if (lookup.unknown.length > 0) {
+      notes.push(`${lookup.unknown.join(", ")} also publishes a web port there but does not look like a proxy; it is left alone`);
+    }
+  } else if (lookup.proxies.length > 1) {
+    notes.push(
+      `more than one container publishes port 80 or 443 in ${network} (${lookup.proxies.map((entry) => entry.name).join(", ")}); ` +
+        "no address is taken from that — set RCSEARCH_TRUST_PROXY by hand to the proxy's address",
+    );
+  } else if (lookup.unknown.length > 0) {
+    notes.push(
+      `${lookup.unknown.join(", ")} publishes port 80 or 443 in ${network} but does not look like a proxy; ` +
+        "no address is taken from it — set RCSEARCH_TRUST_PROXY by hand if that container is the proxy",
+    );
+  }
+
   return {
     network,
     serviceName,
@@ -216,6 +347,7 @@ export async function discoverInstallation(
     internalUrl: internalRocketChatUrl(serviceName, port),
     mongo,
     ...(mongoContainer === undefined ? {} : { mongoReachHost: mongoContainer.ip }),
+    ...(proxy === undefined ? {} : { trustProxy: proxy.address }),
     container: candidate.Id,
     notes,
   };
@@ -232,7 +364,7 @@ async function mongoContainerOf(
   containers: ContainerSummary[],
   host: string,
   project: string | undefined,
-): Promise<{ ip: string; networks: string[] } | undefined> {
+): Promise<{ id: string; ip: string; networks: string[] } | undefined> {
   const all = containers.filter(isMongo);
   // With a compose project the membership is decided; without one (Rocket.Chat
   // started by `docker run`) only a name match counts — taking "the only mongo
@@ -250,7 +382,7 @@ async function mongoContainerOf(
     const nets = detail.NetworkSettings?.Networks ?? {};
     const names = Object.keys(nets).filter((name) => !NETWORKS_TO_IGNORE.has(name));
     const ip = (Object.entries(nets).find(([name, net]) => !NETWORKS_TO_IGNORE.has(name) && (net.IPAddress ?? "").length > 0)?.[1].IPAddress) ?? "";
-    return { ip, networks: names };
+    return { id: (pool[0] as ContainerSummary).Id, ip, networks: names };
   } catch {
     return undefined;
   }
