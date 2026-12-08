@@ -264,13 +264,22 @@ async function extractCommand(argv: string[]): Promise<void> {
         `text obtained:      ${stats.extracted} files`,
         `without content:    ${stats.marked} messages marked`,
         `without text:       ${stats.empty}`,
+        `unsupported type:   ${stats.unsupportedFormat}`,
+        `no transcription:   ${stats.noTranscription}`,
+        `security limit:     ${stats.securityLimit}`,
+        `invalid input:      ${stats.invalid}`,
+        `unreadable bytes:   ${stats.unreadable}`,
         `too large (>20 MB): ${stats.tooLarge}`,
         `not in GridFS:      ${stats.notInGridfs}`,
         `store missing:      ${stats.missing}`,
         `failed:             ${stats.failed}`,
+        `not written:        ${stats.notWritten} messages`,
         `duration:           ${(stats.durationMs / 1000).toFixed(1)} s (${stats.averageFileMs} ms per file)`,
       ].join("\n") + "\n",
     );
+    // The summary is printed either way; the exit code says that the run did not
+    // get everything done, so that a wrapper does not read it as success.
+    if (stats.failed > 0 || stats.notWritten > 0) process.exitCode = 1;
   });
 }
 
@@ -548,7 +557,7 @@ async function main(): Promise<void> {
     case "reconcile":
       return reconcileCommand();
     case "extract":
-      return extractCommand(argv);
+      return reported(() => extractCommand(argv));
     case "stream":
       return streamCommand();
     default:

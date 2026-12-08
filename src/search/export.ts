@@ -31,6 +31,7 @@ import {
   buildExportBody,
   nearnessOf,
   prepareSearch,
+  roomNameOf,
   searchRunner,
   totalOf,
   type RawBody,
@@ -137,7 +138,11 @@ export function clampText(text: string): string {
  */
 function permalinkOf(id: string, rid: string, roomName: string | undefined, roomType: string | undefined): string {
   const prefix = roomType === "p" ? "group" : roomType === "d" ? "direct" : "channel";
-  return `/${prefix}/${encodeURIComponent(roomName ?? rid)}?msg=${encodeURIComponent(id)}`;
+  // A direct room is opened by its identifier, never by the name: the name is
+  // the counterpart's display name, not an address. Links to direct rooms work
+  // in this form (measured).
+  const target = roomType === "d" ? rid : roomName ?? rid;
+  return `/${prefix}/${encodeURIComponent(target)}?msg=${encodeURIComponent(id)}`;
 }
 
 /**
@@ -183,6 +188,7 @@ function rowOf(
   blocked: Set<string>,
   useRealName: boolean,
   timeZone: string | undefined,
+  roomNameOf: (rid: string, roomType: string | undefined, indexed: string | undefined) => string | undefined,
 ): ExportRow | undefined {
   const source = hit._source ?? {};
   const rid = stringOf(source.rid);
@@ -193,7 +199,8 @@ function rowOf(
   // empty link would be evidence that points at nothing.
   const id = stringOf(source.id) ?? stringOf(hit._id);
   if (id === undefined) return undefined;
-  const roomName = stringOf(source.room_name);
+  const roomType = stringOf(source.room_type);
+  const roomName = roomNameOf(rid, roomType, stringOf(source.room_name));
   const iso = source.ts instanceof Date ? source.ts.toISOString() : stringOf(source.ts);
   const person = personLabel(useRealName, stringOf(source.u_name), stringOf(source.u_username));
   const row: ExportRow = {
@@ -207,7 +214,7 @@ function rowOf(
         "",
     ),
     id,
-    link: permalinkOf(id, rid, roomName, stringOf(source.room_type)),
+    link: permalinkOf(id, rid, roomName, roomType),
   };
   if (iso !== undefined) row.iso = iso;
   const ts = localStamp(iso, timeZone);
@@ -326,13 +333,14 @@ export async function startExport(deps: SearchDeps, options: ExportOptions): Pro
     const allowed = new Set(prepared.filters.allowedRoomIds);
     const blocked = new Set(prepared.filters.blockedUserIds ?? []);
     const useRealName = await (deps.names ?? USERNAMES_ONLY).useRealName();
+    const roomName = roomNameOf(options.user, useRealName);
     let page: RawBody | undefined = first;
     while (page !== undefined && state.written < EXPORT_MAX_ROWS && state.pages < EXPORT_MAX_PAGES) {
       state.pages += 1;
       const hits = Array.isArray(page.hits?.hits) ? (page.hits?.hits as RawHit[]) : [];
       for (const hit of hits) {
         if (state.written >= EXPORT_MAX_ROWS) break;
-        const row = rowOf(hit, allowed, blocked, useRealName, options.request.timeZone);
+        const row = rowOf(hit, allowed, blocked, useRealName, options.request.timeZone, roomName);
         if (row === undefined) continue;
         state.written += 1;
         yield row;

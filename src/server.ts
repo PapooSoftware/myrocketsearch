@@ -538,6 +538,9 @@ export async function startServer(env: NodeJS.ProcessEnv = process.env): Promise
       }
     },
     cacheSeconds: settings.auth.cacheSeconds,
+    // The labels are display only: a failed read must not fail the login, but it
+    // must be visible in the log (as with the display-name setting).
+    report: (message, error) => service?.log.error({ err: error }, message),
   });
   const providers = new ProviderStore(state, secretKey ? { secretKey } : {});
 
@@ -644,7 +647,7 @@ export async function startServer(env: NodeJS.ProcessEnv = process.env): Promise
       auth,
       search: openSearch as unknown as SearchClient,
       messages: createMongoMessageSource(db, names),
-      rooms: new MongoRoomSource(db),
+      rooms: new MongoRoomSource(db, { names }),
       users: new MongoUserSource(db, { cacheSeconds: settings.search.userCacheSeconds, names }),
       saved,
       // The counter "what is new" asks the same index as the search, bundled

@@ -198,6 +198,60 @@ describe("fileTextForUpload", () => {
     expect(outcome).toEqual({ reason: "empty" });
   });
 
+  it("names the extractor's verdict instead of a technical failure", async () => {
+    const outcome = await fileTextForUpload({
+      ...basis,
+      fetch: extractorFetch({
+        results: [],
+        errors: [{ index: 0, code: 1016, error_type: "security", source: "big.csv", message: "cell limit" }],
+        summary: {},
+      }),
+    });
+    expect(outcome).toEqual({ reason: "security-limit" });
+  });
+
+  it("sends a text file with a generic type as text/plain", async () => {
+    // A .txt is stored as application/force-download by some clients; the
+    // extractor refuses that type although the content is plain text.
+    const forms: FormData[] = [];
+    const answer = (async (_url: string, init: RequestInit) => {
+      forms.push(init.body as FormData);
+      return new Response(JSON.stringify({ results: [{ content: "Hello" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const outcome = await fileTextForUpload({
+      ...basis,
+      upload: upload({ name: "notes.txt", mimeType: "application/force-download" }),
+      fetch: answer,
+    });
+    expect(outcome).toEqual({ text: "Hello" });
+    const file = forms[0]?.get("files") as File;
+    expect(file.type).toBe("text/plain");
+    expect(file.name).toBe("notes.txt");
+  });
+
+  it("does not send audio or video at all", async () => {
+    // Without transcription the upload is wasted work on every run: the answer
+    // is known before the file leaves the process.
+    const cases = [
+      { name: "memo.ogg", mimeType: "audio/ogg" },
+      { name: "recording", mimeType: "audio/mpeg" },
+      { name: "clip.m4v", mimeType: "application/octet-stream" },
+    ];
+    for (const entry of cases) {
+      const call = vi.fn(extractorFetch([{ content: "x" }]));
+      const outcome = await fileTextForUpload({
+        ...basis,
+        upload: upload(entry),
+        fetch: call as unknown as typeof fetch,
+      });
+      expect(outcome).toEqual({ reason: "no-transcription" });
+      expect(call).not.toHaveBeenCalled();
+    }
+  });
+
   it("reports a missing storage document", async () => {
     const outcome = await fileTextForUpload({
       ...basis,

@@ -45,6 +45,7 @@ described, not built yet; work starts on an explicit decision.
 | Result snippets stay readable for compounds (the match is highlighted inside composed words too) | done |
 | Context view: neighbouring messages rendered, match marked, limited height | done |
 | The display name follows Rocket.Chat's `UI_Use_Real_Name` setting; otherwise the user name appears — in hits, facet, suggestions, chips and agent citations from one decision point | done |
+| A direct message is named with the counterpart of the requesting person, resolved per viewer from their own subscriptions (username or display name by `UI_Use_Real_Name`) — in hits, the room facet, the room chip, the room picker and the export; `in:<name>` and `-in:<name>` find a direct room by username or display name (a display name with a space is reached through the picker and the facet chip, and a group conversation carries the list of the others, so it is reached by its facet chip or its id) | done |
 | Export hits as CSV, Markdown or JSON: same filters and sorting, at most 5,000 rows with a notice, rights per row, defused against formulas | done |
 | Footer with copyright notice and "Index up to date · last message … ago" | done |
 | Dark mode with a measured minimum contrast for links, chips and borders | done |
@@ -94,6 +95,8 @@ described, not built yet; work starts on an explicit decision.
 | Feature | Status |
 |---|---|
 | "Saved searches" block in the right column: term, filters, time, marker for agent history | done |
+| A search lands in the list only through "Save search"; an agent run attaches its history to its entry by itself | done |
+| An entry without a term is named by the first words of its agent question; "Without search term" only without both | done |
 | A click restores the state of that moment (address and history); "Refresh search" reloads the hits | done |
 | The last 20 per person; deleting an entry, "Delete history" | done |
 | From five entries on, the list scrolls inside the block | done |

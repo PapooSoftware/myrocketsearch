@@ -448,18 +448,47 @@ describe("Loader: display mode", () => {
     );
   });
 
-  it("mode home without an anchor on another page leads to the start page (no overlay)", () => {
+  it("mode home without an anchor on another page goes to the start page without reloading it (no overlay)", () => {
     // Ticket K-006 (02.12.2026): out of a channel the search belongs on the
-    // start page, not in the overlay. The overlay stays the fallback without a
-    // start page (mode overlay).
+    // start page, not in the overlay. The way there is the client's own router
+    // (pushState + popstate, as Rocket.Chat 8.9 navigates): a full load of /home
+    // makes Rocket.Chat run its after-login redirect (First_Channel_After_Login)
+    // again, and the click ended in a loop home > channel > home (1.0.2, seen on
+    // the first production installation, 08.12.2026).
     window.history.replaceState(null, "", "/channel/general");
     searchDom();
     const visited: string[] = [];
+    const popped: string[] = [];
+    const onPop = (): void => void popped.push(window.location.pathname + window.location.search);
+    window.addEventListener("popstate", onPop);
     const loader = start({ navigate: (url) => visited.push(url) });
     loader.setConfig({ displayMode: "home" });
     loader.open("x");
+    window.removeEventListener("popstate", onPop);
+
     expect(document.querySelector(`[${OVERLAY_ATTR}]`)).toBeNull();
-    expect(visited).toEqual(["/home?q=x"]);
+    expect(visited, "no full page load").toEqual([]);
+    expect(window.location.pathname + window.location.search).toBe("/home?q=x");
+    expect(popped, "the client's router hears about it").toEqual(["/home?q=x"]);
+  });
+
+  it("opens the overlay instead of jumping again when the start page does not stay (no loop)", () => {
+    // Rocket.Chat may send the person away from /home right after the jump
+    // (First_Channel_After_Login on a fresh client). A second click within the
+    // guard must not jump again — the search opens above the channel.
+    window.history.replaceState(null, "", "/channel/general");
+    searchDom();
+    const loader = start({ navigate: () => undefined });
+    loader.setConfig({ displayMode: "home" });
+    loader.open("x");
+    // Rocket.Chat redirects back to the channel.
+    window.history.replaceState(null, "", "/channel/general");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+
+    loader.open("x");
+
+    expect(window.location.pathname, "no second jump").toBe("/channel/general");
+    expect(document.querySelector(`[${OVERLAY_ATTR}]`)?.querySelector("iframe")?.src).toContain("q=x");
   });
 
   it("a late-delivered anchor replaces the provisional overlay and takes over its search text", async () => {

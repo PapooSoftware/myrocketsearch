@@ -72,8 +72,9 @@ What that changes and what it does not:
 
 Two rules for operation follow:
 
-- `Custom_Script_Logged_In` runs with every logged-in session. Setup appends the
-  loader call behind a script that is already there and changes nothing else in
+- `Custom_Script_Logged_In` runs with every logged-in session. Setup puts the
+  loader call in front of a script that is already there (only a directive
+  prologue such as `"use strict";` keeps its place) and changes nothing else in
   it; whatever else stands in the field runs with the same rights, so review it
   like code.
 - The administration area is bound to a Rocket.Chat role

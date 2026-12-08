@@ -110,6 +110,70 @@ describe("extractText", () => {
     expect(text.length).toBe(EXTRACT_MAX_TEXT_CHARS);
   });
 
+  it("names the reason when the extractor refuses a file", async () => {
+    // The extractor answers HTTP 200 and puts the verdict into `errors`. A
+    // refusal is no technical failure: it does not become better by retrying.
+    const cases = [
+      { code: 1010, error_type: "unsupported_format", reason: "unsupported-format" },
+      { code: 1013, error_type: "transcription", reason: "no-transcription" },
+      { code: 1016, error_type: "security", reason: "security-limit" },
+      { code: 1003, error_type: "validation", reason: "invalid" },
+      { code: 1001, error_type: "parsing", reason: "unreadable" },
+    ] as const;
+    for (const entry of cases) {
+      const { fetch } = fakeFetch(
+        answer({
+          results: [],
+          errors: [
+            {
+              index: 0,
+              code: entry.code,
+              error_type: entry.error_type,
+              source: "report.bin",
+              message: "Internal detail with file content",
+            },
+          ],
+          summary: { inputs: 1, results: 0, errors: 1 },
+        }),
+      );
+      await expect(extractText({ ...base, fetch })).rejects.toMatchObject({
+        name: "ExtractionRefusedError",
+        reason: entry.reason,
+      });
+    }
+  });
+
+  it("keeps the extractor's own message out of a refusal", async () => {
+    const { fetch } = fakeFetch(
+      answer({
+        results: [],
+        errors: [{ index: 0, code: 1016, error_type: "security", source: "a.csv", message: "row content here" }],
+        summary: {},
+      }),
+    );
+    await expect(extractText({ ...base, fetch })).rejects.not.toThrow(/row content here/);
+  });
+
+  it("treats a refusal with an unknown code as a technical failure", async () => {
+    // Only the verdicts that are known to be final are final. A new code is
+    // retried instead of losing the content silently.
+    const { fetch } = fakeFetch(
+      answer({ results: [], errors: [{ index: 0, code: 1099, error_type: "mystery", source: "a.bin", message: "" }], summary: {} }),
+    );
+    await expect(extractText({ ...base, fetch })).rejects.not.toMatchObject({ name: "ExtractionRefusedError" });
+  });
+
+  it("reads the text of a result even when the answer carries errors for other files", async () => {
+    const { fetch } = fakeFetch(
+      answer({
+        results: [{ content: "Good text" }],
+        errors: [{ index: 1, code: 1010, error_type: "unsupported_format", source: "b.bin", message: "" }],
+        summary: { inputs: 2, results: 1, errors: 1 },
+      }),
+    );
+    expect(await extractText({ ...base, fetch })).toBe("Good text");
+  });
+
   it("rejects an oversized reply without reading it in", async () => {
     const { fetch } = fakeFetch(
       async () =>

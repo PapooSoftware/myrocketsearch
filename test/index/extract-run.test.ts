@@ -57,9 +57,13 @@ afterAll(async () => {
 
 /**
  * Extractor stand-in: accepts multipart and answers with the text the test
- * dictates. The request is recorded (language, filename).
+ * dictates — or with a ready-made answer body (a refusal envelope). The request
+ * is recorded (language, filename).
  */
-async function extractor(text: string, status = 200): Promise<{ url: string; seen: Array<Record<string, unknown>> }> {
+async function extractor(
+  text: string | Record<string, unknown>,
+  status = 200,
+): Promise<{ url: string; seen: Array<Record<string, unknown>> }> {
   const seen: Array<Record<string, unknown>> = [];
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -68,9 +72,11 @@ async function extractor(text: string, status = 200): Promise<{ url: string; see
       const body = Buffer.concat(chunks).toString("utf8");
       const config = /name="config"\r?\n\r?\n(.+?)\r?\n/.exec(body)?.[1];
       const filename = /filename="([^"]+)"/.exec(body)?.[1];
-      seen.push({ url: request.url, config, filename, method: request.method });
+      const type = /Content-Type: ([^\r\n]+)/i.exec(body)?.[1];
+      seen.push({ url: request.url, config, filename, type, method: request.method });
       response.writeHead(status, { "content-type": "application/json" });
-      response.end(JSON.stringify(status === 200 ? [{ content: text }] : { error: "broken" }));
+      const answer = typeof text === "string" ? [{ content: text }] : text;
+      response.end(JSON.stringify(status === 200 ? answer : { error: "broken" }));
     });
   });
   servers.push(server);
@@ -134,6 +140,39 @@ function message(fileId: string, overrides: Record<string, unknown> = {}): RawRo
     u: { _id: "U1", username: "testuser" },
     file: { _id: fileId, name: "invoice.pdf", type: "application/pdf" },
     ...overrides,
+  };
+}
+
+/**
+ * Client whose `update` answers a 429 for the given calls (counted from 1) and
+ * then works normally. Wraps the real client, so the run really writes.
+ */
+function flakyClient(client: typeof os, failingCalls: number[]): { client: typeof os; calls: number } {
+  const failing = new Set(failingCalls);
+  const state = { calls: 0 };
+  const proxy = new Proxy(client, {
+    get(target, property, receiver) {
+      if (property === "update") {
+        return async (params: unknown, options?: unknown) => {
+          state.calls += 1;
+          if (failing.has(state.calls)) {
+            throw Object.assign(new Error("Response Error (429)"), {
+              name: "ResponseError",
+              meta: { statusCode: 429, body: { error: { type: "circuit_breaking_exception" } } },
+            });
+          }
+          return target.update(params as never, options as never);
+        };
+      }
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return {
+    client: proxy as unknown as typeof os,
+    get calls(): number {
+      return state.calls;
+    },
   };
 }
 
@@ -209,6 +248,134 @@ describe.skipIf(!ready)("File content in the index (K-043)", () => {
     // The hit via the message text stays untouched.
     expect(stored?.msg).toBe("The invoice is attached");
     expect(stored?.has_file).toBe(true);
+  });
+
+  it("marks a refused file once and does not send it again", async () => {
+    const { index } = await prepare();
+    const fileId = await upload("notes.txt", Buffer.from("plain text"));
+    const doc = message(fileId, { file: { _id: fileId, name: "notes.txt", type: "application/force-download" } });
+    await indexMessage(index, doc);
+    const fake = await extractor({
+      results: [],
+      errors: [{ index: 0, code: 1010, error_type: "unsupported_format", source: "notes.txt", message: "refused" }],
+      summary: { inputs: 1, results: 0, errors: 1 },
+    });
+
+    const first = await runExtraction({ mongo, os, settings: settings(fake.url), index });
+    expect(first).toMatchObject({ candidates: 1, updated: 0, marked: 1, unsupportedFormat: 1, failed: 0 });
+    // The claimed type was replaced by one the extractor reads.
+    expect(fake.seen[0]?.type).toBe("text/plain");
+
+    const second = await runExtraction({ mongo, os, settings: settings(fake.url), index });
+    expect(second).toMatchObject({ candidates: 0, marked: 0 });
+    // One upload in total: a verdict is not repeated.
+    expect(fake.seen).toHaveLength(1);
+  });
+
+  it("survives an OpenSearch 429 while writing the content", async () => {
+    const { index } = await prepare();
+    const fileId = await upload("invoice.pdf", Buffer.from("arbitrary bytes"));
+    const doc = message(fileId);
+    await indexMessage(index, doc);
+    const fake = await extractor("Revenue rose by eight percent.");
+
+    // The circuit breaker answers twice, then the node takes the write.
+    const flaky = flakyClient(os, [1, 2]);
+    const stats = await runExtraction({
+      mongo,
+      os: flaky.client,
+      settings: settings(fake.url),
+      index,
+      retrySleep: async () => undefined,
+    });
+
+    expect(stats).toMatchObject({ candidates: 1, updated: 1, failed: 0 });
+    expect(flaky.calls).toBe(3);
+    expect((await documentAt(index, doc._id as string))?.file_text).toBe("Revenue rose by eight percent.");
+  });
+
+  it("reports a message as not written when the 429 never passes, and goes on", async () => {
+    const { index } = await prepare();
+    const first = message(await upload("a.pdf", Buffer.from("bytes")));
+    const second = message(await upload("b.pdf", Buffer.from("bytes")));
+    await indexMessage(index, first);
+    await indexMessage(index, second);
+    const fake = await extractor("Text");
+
+    // All seven attempts of the first write answer 429; the second message's
+    // write gets through. One message is reported as not written, the run goes on.
+    const flaky = flakyClient(os, [1, 2, 3, 4, 5, 6, 7]);
+    const stats = await runExtraction({
+      mongo,
+      os: flaky.client,
+      settings: settings(fake.url),
+      index,
+      retrySleep: async () => undefined,
+    });
+
+    expect(stats.notWritten).toBe(1);
+    expect(stats.failed).toBe(0);
+    expect(stats.updated).toBe(1);
+    expect(stats.extracted).toBe(2);
+    const stored = await documentAt(index, second._id as string);
+    expect(stored?.file_text).toBe("Text");
+  });
+
+  it("stops when the index refuses every write", async () => {
+    const { index } = await prepare();
+    for (let i = 0; i < 5; i += 1) {
+      await indexMessage(index, message(await upload(`f${i}.pdf`, Buffer.from("bytes"))));
+    }
+    const fake = await extractor("Text");
+
+    // Every attempt of every write answers 429: the node is not coming back, and
+    // a run that spends a minute per message on it is worth stopping.
+    const flaky = flakyClient(os, Array.from({ length: 35 }, (_, i) => i + 1));
+    await expect(
+      runExtraction({
+        mongo,
+        os: flaky.client,
+        settings: settings(fake.url),
+        index,
+        retrySleep: async () => undefined,
+      }),
+    ).rejects.toThrow(/writes/);
+  });
+
+  it("keeps the mark 'without text' when the message is edited", async () => {
+    const { store, index } = await prepare();
+    const fileId = await upload("memo.pdf", Buffer.from("bytes"));
+    const doc = message(fileId);
+    await indexMessage(index, doc);
+    const refusing = {
+      results: [],
+      errors: [{ index: 0, code: 1010, error_type: "unsupported_format", source: "memo.pdf", message: "" }],
+      summary: { inputs: 1, results: 0, errors: 1 },
+    };
+    const fake = await extractor(refusing);
+
+    const marked = await runExtraction({ mongo, os, settings: settings(fake.url), index });
+    expect(marked).toMatchObject({ candidates: 1, marked: 1, unsupportedFormat: 1 });
+    expect((await documentAt(index, doc._id as string))?.file_text).toBe("");
+
+    // The live path rewrites the whole document on an edit; the mark must survive
+    // it, or the next extract run uploads the refused file all over again.
+    const handle = await startStream({ mongo, os, settings: settings(fake.url), store, report: () => undefined });
+    handles.push(handle);
+    // An event written before the change stream is open is not seen.
+    await handle.live;
+    await mongo
+      .db(database)
+      .collection<RawRow>("rocketchat_message")
+      .updateOne({ _id: doc._id }, { $set: { msg: "The invoice is attached (edited)" } });
+    const edited = await waitFor("the edited message", async () => {
+      const stored = await documentAt(index, doc._id as string);
+      return stored?.msg === "The invoice is attached (edited)" ? stored : undefined;
+    });
+    expect(edited.file_text).toBe("");
+
+    const again = await runExtraction({ mongo, os, settings: settings(fake.url), index });
+    expect(again).toMatchObject({ candidates: 0, marked: 0 });
   });
 
   it("notes messages without content and finds nothing on the second run", async () => {

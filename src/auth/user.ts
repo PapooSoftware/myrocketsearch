@@ -33,6 +33,12 @@ export interface UserContext {
   /** Rooms whose content this person may see. */
   allowedRoomIds: Set<string>;
   /**
+   * The person's own names for their direct rooms, by room id (release 1.1.0,
+   * point 9). Missing when the source cannot deliver them; then a direct room
+   * keeps the indexed name — the same picture as before.
+   */
+  directRoomLabels?: ReadonlyMap<string, DirectRoomLabel>;
+  /**
    * People this person has blocked (K-016 L7). If the value is missing, the
    * blocklist was not determined (in tests, for instance, or with the setting
    * switched off) — then nothing is excluded either.
@@ -40,9 +46,42 @@ export interface UserContext {
   blockedUserIds?: Set<string>;
 }
 
+/**
+ * How the person sees a room, from their own subscription.
+ *
+ * A direct room has no name of its own. Rocket.Chat writes the counterpart into
+ * the subscription: `name` is the username, `fname` the display name; a group
+ * conversation carries the list of the others. The values are raw here — which
+ * of them is shown is decided by `UI_Use_Real_Name` where the display is
+ * decided (src/users/names.ts).
+ */
+export interface DirectRoomLabel {
+  name?: string;
+  fname?: string;
+}
+
+/** Both answers of one login: the rooms a person may see and their own names for direct rooms. */
+export interface Memberships {
+  rooms: Set<string>;
+  direct: Map<string, DirectRoomLabel>;
+}
+
 /** Where the allowed rooms come from. Split off so tests need no database. */
 export interface SubscriptionSource {
   roomsFor(userId: string): Promise<Set<string>>;
+  /**
+   * The person's own names for their direct rooms (`t: "d"`), by room id.
+   *
+   * Optional: a source without this method leaves direct rooms without a name,
+   * and the display falls back to the indexed value as before.
+   */
+  directLabelsFor?(userId: string): Promise<Map<string, DirectRoomLabel>>;
+  /**
+   * Both from ONE read. A source that can answer this saves the login path a
+   * second walk over the same subscription range; `roomsFor`/`directLabelsFor`
+   * stay for the sources that cannot.
+   */
+  membershipsFor?(userId: string): Promise<Memberships>;
 }
 
 export type FetchLike = (
@@ -64,6 +103,8 @@ export interface AuthServiceOptions {
   now?: () => number;
   /** Time limit for /api/v1/me; Rocket.Chat normally answers in milliseconds. */
   timeoutMs?: number;
+  /** Reports a failed read of the direct-room labels; the login goes on without them. */
+  report?: (message: string, error: unknown) => void;
 }
 
 type Headers = Record<string, string | string[] | undefined>;
@@ -185,6 +226,7 @@ export class AuthService {
   readonly #timeoutMs: number;
   readonly #blocks: BlocklistSource | undefined;
   readonly #blocksEnabled: () => boolean;
+  readonly #report: ((message: string, error: unknown) => void) | undefined;
   readonly #cache = new Map<string, { context: UserContext; expiresAt: number }>();
   readonly #denied = new Map<string, number>();
   readonly #attempts: AttemptCounter;
@@ -201,6 +243,7 @@ export class AuthService {
     this.#connectionAttempts = attemptCounter(CONNECTION_ATTEMPT_MAX, this.#now);
     this.#blocks = options.blocks;
     this.#blocksEnabled = options.blocksEnabled ?? (() => true);
+    this.#report = options.report;
   }
 
   /**
@@ -264,7 +307,12 @@ export class AuthService {
       }
       throw error;
     });
-    const allowedRoomIds = await this.#subscriptions.roomsFor(identity.userId);
+    const memberships = await this.#memberships(identity.userId);
+    const allowedRoomIds = memberships.rooms;
+    // The person's own names for their direct rooms: read with the memberships
+    // and cached with the context. Without them the display falls back to what
+    // the index carries.
+    const directRoomLabels = memberships.direct;
     // Blocklist with the same cache as the login: it is part of the access
     // control, and a revoked right takes effect after the same deadline.
     const blockedUserIds =
@@ -277,10 +325,40 @@ export class AuthService {
       roles: identity.roles,
       ...(identity.language !== undefined ? { language: identity.language } : {}),
       allowedRoomIds,
+      ...(directRoomLabels !== undefined ? { directRoomLabels } : {}),
       ...(blockedUserIds !== undefined ? { blockedUserIds } : {}),
     };
     this.#remember(key, context);
     return context;
+  }
+
+  /**
+   * The person's memberships: the rooms they may see and their own names for
+   * direct rooms.
+   *
+   * The rooms are the access control and may not fall away — a database that
+   * does not answer is a failed login, as before. The labels are display only: a
+   * failed read leaves them out (`undefined`), the display falls back to the
+   * indexed name, and the failure goes to the log. An empty map means "this
+   * person has no direct rooms" and stays a map, so the two states remain
+   * distinguishable.
+   */
+  async #memberships(
+    userId: string,
+  ): Promise<{ rooms: Set<string>; direct: Map<string, DirectRoomLabel> | undefined }> {
+    const source = this.#subscriptions;
+    if (source.membershipsFor !== undefined) {
+      const both = await source.membershipsFor(userId);
+      return { rooms: both.rooms, direct: both.direct };
+    }
+    const rooms = await source.roomsFor(userId);
+    if (source.directLabelsFor === undefined) return { rooms, direct: undefined };
+    try {
+      return { rooms, direct: await source.directLabelsFor(userId) };
+    } catch (error) {
+      this.#report?.("direct room labels not readable", error);
+      return { rooms, direct: undefined };
+    }
   }
 
   #remember(key: string, context: UserContext): void {
@@ -357,8 +435,32 @@ export interface MongoSubscriptionOptions {
 }
 
 /**
+ * How long the subscription read may take.
+ *
+ * It sits on the login path between `/api/v1/me` (bounded to 3 s) and the cache
+ * write. Without a bound a stalled database would hold every fresh login for the
+ * driver's own limit (default 30 s). Generous against the work: the read walks
+ * one index range on `u._id`.
+ */
+const SUBSCRIPTION_READ_MS = 5_000;
+
+/**
+ * Stop for the direct-room labels per person.
+ *
+ * Above this a person sees the rest of their direct rooms by identifier. It is a
+ * stop against pathological data, not a memory bound for the login cache (a
+ * picker page is fifty rows); which labels fall beyond it depends on the
+ * collection order and may differ between logins, so the number is kept far
+ * above any real use.
+ */
+const MAX_DIRECT_LABELS = 5_000;
+
+/**
  * Memberships from the Rocket.Chat database. The service only reads; the query
  * goes through `u._id`, so through the index that sits on the collection.
+ *
+ * Rooms and the names of direct rooms come from ONE cursor: both are rows of the
+ * same subscription range, and the login path should not walk it twice.
  */
 export class MongoSubscriptionSource implements SubscriptionSource {
   readonly #db: Db;
@@ -370,13 +472,44 @@ export class MongoSubscriptionSource implements SubscriptionSource {
   }
 
   async roomsFor(userId: string): Promise<Set<string>> {
+    return (await this.#load(userId)).rooms;
+  }
+
+  async directLabelsFor(userId: string): Promise<Map<string, DirectRoomLabel>> {
+    return (await this.#load(userId)).direct;
+  }
+
+  async membershipsFor(userId: string): Promise<Memberships> {
+    return await this.#load(userId);
+  }
+
+  /**
+   * Both from one read.
+   *
+   * The subscription of a direct room carries the counterpart: `name` is the
+   * username, `fname` the display name (a group conversation carries the list
+   * of the others). The room document itself is no source — its `name` is the
+   * concatenation of the usernames ("mirasam") and on some installations
+   * missing entirely.
+   */
+  async #load(userId: string): Promise<Memberships> {
     const rooms = new Set<string>();
+    const direct = new Map<string, DirectRoomLabel>();
     const cursor = this.#db
       .collection(SUBSCRIPTION_COLLECTION)
-      .find({ "u._id": userId }, { projection: { rid: 1 } });
+      .find(
+        { "u._id": userId },
+        { projection: { rid: 1, t: 1, name: 1, fname: 1 }, maxTimeMS: SUBSCRIPTION_READ_MS },
+      );
     for await (const subscription of cursor) {
-      const rid = (subscription as { rid?: unknown }).rid;
-      if (typeof rid === "string" && rid.length > 0) rooms.add(rid);
+      const value = subscription as { rid?: unknown; t?: unknown; name?: unknown; fname?: unknown };
+      if (typeof value.rid !== "string" || value.rid.length === 0) continue;
+      rooms.add(value.rid);
+      if (value.t !== "d" || direct.has(value.rid) || direct.size >= MAX_DIRECT_LABELS) continue;
+      direct.set(value.rid, {
+        ...(typeof value.name === "string" && value.name.length > 0 ? { name: value.name } : {}),
+        ...(typeof value.fname === "string" && value.fname.length > 0 ? { fname: value.fname } : {}),
+      });
     }
     if (this.#includePublicRooms) {
       const publicRooms = this.#db.collection(ROOM_COLLECTION).find({ t: "c" }, { projection: { _id: 1 } });
@@ -385,6 +518,6 @@ export class MongoSubscriptionSource implements SubscriptionSource {
         if (typeof id === "string" && id.length > 0) rooms.add(id);
       }
     }
-    return rooms;
+    return { rooms, direct };
   }
 }

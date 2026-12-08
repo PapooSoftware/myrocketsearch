@@ -32,6 +32,7 @@ import { parseQuery, type ParsedQuery } from "../search/parse.ts";
 import {
   allowedRoomIntersection,
   authorValues,
+  directRoomIdsOf,
   exclusionQuery,
   filterClauses,
   mentionValues,
@@ -71,7 +72,7 @@ export interface SavedCount {
 
 /** The rights of the requesting person; only they decide what is counted. */
 type CountingUser = Pick<UserContext, "allowedRoomIds" | "username"> &
-  Partial<Pick<UserContext, "blockedUserIds">>;
+  Partial<Pick<UserContext, "blockedUserIds" | "directRoomLabels">>;
 
 function totalOf(total: unknown): number {
   if (typeof total === "number") return total;
@@ -103,6 +104,13 @@ function filtersFor(scope: SavedScope, parsed: ParsedQuery, user: CountingUser):
   // Negated filters and `is:edited` as in the search (K-072): otherwise the
   // counter would include replies and stand higher than the hit list.
   const negatedHas = parsed.negatedHas ?? [];
+  // A direct room has no name in the index: the same translation as in the
+  // search, otherwise the counter would stand lower than the list it belongs to.
+  const permitted = new Set(allowedRoomIds);
+  const roomIds = directRoomIdsOf(parsed.rooms, user.directRoomLabels).filter((id) => permitted.has(id));
+  const excludeRoomIds = directRoomIdsOf(parsed.negatedRooms ?? [], user.directRoomLabels).filter((id) =>
+    user.allowedRoomIds.has(id),
+  );
   const excludeAuthors = [
     ...new Set([
       ...(parsed.negatedAuthors ?? []),
@@ -130,6 +138,7 @@ function filtersFor(scope: SavedScope, parsed: ParsedQuery, user: CountingUser):
       ? { blockedUserIds: [...user.blockedUserIds] }
       : {}),
     ...(parsed.rooms.length > 0 ? { roomNames: parsed.rooms.map((name) => name.toLowerCase()) } : {}),
+    ...(roomIds.length > 0 ? { roomIds } : {}),
     ...(authors.length > 0 ? { authors } : {}),
     ...(mentions.length > 0 ? { mentions } : {}),
     ...(after !== undefined ? { after } : {}),
@@ -144,6 +153,7 @@ function filtersFor(scope: SavedScope, parsed: ParsedQuery, user: CountingUser):
     ...(parsed.negatedRooms !== undefined && parsed.negatedRooms.length > 0
       ? { excludeRoomNames: parsed.negatedRooms.map((name) => name.toLowerCase()) }
       : {}),
+    ...(excludeRoomIds.length > 0 ? { excludeRoomIds } : {}),
     ...(excludeAuthors.length > 0 ? { excludeAuthors } : {}),
     ...(excludeMentions.length > 0 ? { excludeMentions } : {}),
     ...(negatedHas.includes("file") ? { excludeFile: true } : {}),

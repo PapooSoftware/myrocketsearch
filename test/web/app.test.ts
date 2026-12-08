@@ -167,6 +167,8 @@ describe("Permalinks", () => {
     );
     expect(permalink({ id: "m2", rid: "r2", roomName: "private", roomType: "p" })).toBe("/group/private?msg=m2");
     expect(permalink({ id: "m3", rid: "r3", roomType: "d" })).toBe("/direct/r3?msg=m3");
+    // A direct room carries the counterpart's name; the address stays the id.
+    expect(permalink({ id: "m4", rid: "r4", roomName: "Mira Beispiel", roomType: "d" })).toBe("/direct/r4?msg=m4");
   });
 
   it("encodes room names and ids", () => {

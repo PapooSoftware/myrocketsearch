@@ -504,13 +504,18 @@ export async function startStream(deps: StreamDeps, resumeToken?: string): Promi
     });
   };
 
-  /** Content that is already in the index; `undefined` if there is none. */
+  /**
+   * Content that is already in the index. `""` is the mark "processed without
+   * text" and is returned as it is: dropping it on an edit would put the message
+   * back into the candidate set of the next extract run, which would then upload
+   * the very file the extractor already refused.
+   */
   const existingFileText = async (id: string): Promise<string | undefined> => {
     try {
       const response = await os.get({ index: target, id }, { ignore: [404] });
       const source = (response.body as { _source?: { file_text?: unknown } } | undefined)?._source;
       const text = source?.file_text;
-      return typeof text === "string" && text.length > 0 ? text : undefined;
+      return typeof text === "string" ? text : undefined;
     } catch {
       // A read error is no reason not to write the message.
       return undefined;

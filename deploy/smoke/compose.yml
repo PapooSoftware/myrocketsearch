@@ -173,7 +173,11 @@ services:
       # shields it. That also names the proxy to the self-check, otherwise it
       # reports the bind address as unexplained, and rightly so.
       - RCSEARCH_TRUST_PROXY=loopback
-      - RCSEARCH_ROLES=api
+      # Both roles, as in the operations template: the agent routes exist only
+      # with the role agent, and this stack is the one that proves the
+      # installation of the release. Whether the agent answers is still decided
+      # by agent.enabled in the administration (off by default).
+      - RCSEARCH_ROLES=api,agent
       - RCSEARCH_ADMIN_ROLES=admin
       - RCSEARCH_UI_DISPLAY_MODE=home
       # Keep the smoke installation German like the development and e2e

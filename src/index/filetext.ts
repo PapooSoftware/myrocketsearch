@@ -17,7 +17,8 @@
 
 import { GridFSBucket, type Db, type ObjectId } from "mongodb";
 import { codeTokensOf } from "../search/code.ts";
-import { EXTRACT_MAX_BYTES, extractText } from "./extract.ts";
+import { EXTRACT_MAX_BYTES, ExtractionRefusedError, extractText, type ExtractRefusal } from "./extract.ts";
+import { mediaTypeForExtraction } from "./mediatype.ts";
 import type { RcMessage } from "./transform.ts";
 
 export const UPLOAD_COLLECTION = "rocketchat_uploads";
@@ -211,8 +212,14 @@ export function fileTextFields(text: string): {
   };
 }
 
-/** Why a file contributed no text. */
-export type FileTextReason = "missing" | "not-in-gridfs" | "too-large" | "empty" | "failed";
+/** Why a file contributed no text. The extraction verdicts are final, `failed` is retried. */
+export type FileTextReason =
+  | "missing"
+  | "not-in-gridfs"
+  | "too-large"
+  | "empty"
+  | "failed"
+  | ExtractRefusal;
 
 export interface FileTextOutcome {
   text?: string;
@@ -243,6 +250,10 @@ export async function fileTextForUpload(options: FileTextOptions): Promise<FileT
   if (upload.store !== GRIDFS_STORE) return { reason: "not-in-gridfs" };
   const maxBytes = options.maxBytes ?? EXTRACT_MAX_BYTES;
   if (upload.size > maxBytes) return { reason: "too-large" };
+  // Before the read: a file that is not sent costs neither the GridFS read nor a
+  // waiting extractor. The claimed type is not what the extractor reads by.
+  const mediaType = mediaTypeForExtraction(upload.name, upload.mimeType);
+  if (mediaType === undefined) return { reason: "no-transcription" };
 
   const read = options.readBytes ?? ((db: Db, fileId: string) => readUploadBytes(db, fileId, maxBytes));
   let bytes: Buffer | undefined;
@@ -261,7 +272,7 @@ export async function fileTextForUpload(options: FileTextOptions): Promise<FileT
       endpoint: options.endpoint,
       bytes,
       filename: upload.name,
-      mimeType: upload.mimeType,
+      mimeType: mediaType,
       language: options.language,
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
@@ -269,6 +280,9 @@ export async function fileTextForUpload(options: FileTextOptions): Promise<FileT
     });
     return text.length > 0 ? { text } : { reason: "empty" };
   } catch (error) {
+    // A verdict is no failure: the file keeps its state "no text" and the next
+    // run does not upload it again.
+    if (error instanceof ExtractionRefusedError) return { reason: error.reason };
     options.report?.(`extraction for ${upload.id} failed`, error);
     return { reason: "failed" };
   }

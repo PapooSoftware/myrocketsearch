@@ -48,7 +48,7 @@ describe("rcsearch doctor", () => {
     expect(result.code).toBe(1);
     const report = JSON.parse(result.stdout) as { ok: boolean; checks: Array<{ id: string; ok: boolean; hint: string }> };
     expect(report.ok).toBe(false);
-    expect(report.checks).toHaveLength(13);
+    expect(report.checks).toHaveLength(16);
     // Every point names what to do when it is red.
     for (const entry of report.checks) {
       expect(entry.hint.length, `${entry.id} without a hint`).toBeGreaterThan(0);

@@ -15,10 +15,52 @@
 import type { Client as OpenSearchClient } from "@opensearch-project/opensearch";
 import type { Db, MongoClient } from "mongodb";
 import type { Settings } from "../config/settings.ts";
-import { fileIdsOf, fileTextFields, fileTextForUpload, loadUpload, ocrLanguageFor, rcLanguage } from "./filetext.ts";
+import {
+  fileIdsOf,
+  fileTextFields,
+  fileTextForUpload,
+  loadUpload,
+  ocrLanguageFor,
+  rcLanguage,
+  type FileTextReason,
+} from "./filetext.ts";
 import { codeTokenFieldsMapped, contentFieldsMapped } from "./mapping.ts";
+import { describeOpenSearchFailure, withOpenSearchRetry } from "./opensearch-retry.ts";
 import { MESSAGE_COLLECTION } from "./rooms.ts";
 import type { RcMessage } from "./transform.ts";
+
+/**
+ * Messages in a row whose write is refused before the run gives up: a node that
+ * rejects five writes in a row is broken, and waiting a minute per remaining
+ * message would turn one outage into hours.
+ */
+const MAX_CONSECUTIVE_WRITE_FAILURES = 5;
+
+/** Counters by reason for "no text"; `failed` is the only one that is retried. */
+type ReasonCounter =
+  | "empty"
+  | "tooLarge"
+  | "notInGridfs"
+  | "missing"
+  | "unsupportedFormat"
+  | "noTranscription"
+  | "securityLimit"
+  | "invalid"
+  | "unreadable"
+  | "failed";
+
+const REASON_COUNTER: Readonly<Record<FileTextReason, ReasonCounter>> = {
+  empty: "empty",
+  "too-large": "tooLarge",
+  "not-in-gridfs": "notInGridfs",
+  missing: "missing",
+  "unsupported-format": "unsupportedFormat",
+  "no-transcription": "noTranscription",
+  "security-limit": "securityLimit",
+  invalid: "invalid",
+  unreadable: "unreadable",
+  failed: "failed",
+};
 
 export interface ExtractionStats {
   /** Messages with a file and without content in the index. */
@@ -34,7 +76,20 @@ export interface ExtractionStats {
   tooLarge: number;
   notInGridfs: number;
   missing: number;
+  /** The extractor does not read this type at all (xberg 1010). */
+  unsupportedFormat: number;
+  /** Audio or video without transcription configured (xberg 1013). */
+  noTranscription: number;
+  /** Refused by the extractor's own safety limits (xberg 1016). */
+  securityLimit: number;
+  /** The extractor judged the input invalid (xberg 1003). */
+  invalid: number;
+  /** The bytes could not be parsed (xberg 1001). */
+  unreadable: number;
+  /** Technical failure, time limit, unknown verdict: retried on the next run. */
   failed: number;
+  /** Messages whose content could not be written into the index; retried on the next run. */
+  notWritten: number;
   /** OCR language actually used. */
   language: string;
   durationMs: number;
@@ -52,6 +107,8 @@ export interface ExtractionOptions {
   limit?: number;
   /** Override the language; without it from instance language and setting. */
   language?: string;
+  /** Tests only: own waiting between OpenSearch retries. */
+  retrySleep?: (ms: number) => Promise<void>;
   report?: (message: string, error?: unknown) => void;
 }
 
@@ -90,10 +147,20 @@ export async function runExtraction(options: ExtractionOptions): Promise<Extract
     tooLarge: 0,
     notInGridfs: 0,
     missing: 0,
+    unsupportedFormat: 0,
+    noTranscription: 0,
+    securityLimit: 0,
+    invalid: 0,
+    unreadable: 0,
     failed: 0,
+    notWritten: 0,
     language,
     durationMs: 0,
     averageFileMs: 0,
+  };
+  const retryOptions = {
+    report: options.report,
+    ...(options.retrySleep === undefined ? {} : { sleep: options.retrySleep }),
   };
   /** Text per file; the same file hangs on several messages. */
   const cache = new Map<string, string | null>();
@@ -102,6 +169,7 @@ export async function runExtraction(options: ExtractionOptions): Promise<Extract
   const durations: number[] = [];
   const pageSize = 200;
   let after: string | undefined;
+  let consecutiveWriteFailures = 0;
 
   for (;;) {
     const body: Record<string, unknown> = {
@@ -116,8 +184,18 @@ export async function runExtraction(options: ExtractionOptions): Promise<Extract
       sort: [{ id: { order: "asc" } }],
       ...(after !== undefined ? { search_after: [after] } : {}),
     };
-    const response = await os.search({ index, body });
-    const hits = ((response.body as { hits?: { hits?: unknown } }).hits?.hits ?? []) as CandidateHit[];
+    let hits: CandidateHit[];
+    try {
+      const response = await withOpenSearchRetry(() => os.search({ index, body }), retryOptions);
+      hits = ((response.body as { hits?: { hits?: unknown } }).hits?.hits ?? []) as CandidateHit[];
+    } catch (error) {
+      // Without the query there is no next page. What was written stays written;
+      // the next run picks up the rest. One sentence, not a stack.
+      throw new Error(
+        `OpenSearch did not answer the query on ${index} (${describeOpenSearchFailure(error)}): ` +
+          `the run stops here, the next one continues.`,
+      );
+    }
     if (hits.length === 0) break;
 
     for (const hit of hits) {
@@ -153,13 +231,11 @@ export async function runExtraction(options: ExtractionOptions): Promise<Extract
           cache.set(fileId, outcome.text ?? null);
           durations.push(Date.now() - fileStarted);
           if (outcome.reason === undefined) stats.extracted += 1;
-          else if (outcome.reason === "empty") stats.empty += 1;
-          else if (outcome.reason === "too-large") stats.tooLarge += 1;
-          else if (outcome.reason === "not-in-gridfs") stats.notInGridfs += 1;
-          else if (outcome.reason === "missing") stats.missing += 1;
           else {
-            stats.failed += 1;
-            retry = true;
+            stats[REASON_COUNTER[outcome.reason]] += 1;
+            // Only a technical failure is retried. A verdict is final: the file
+            // is not sent again on the next run.
+            if (outcome.reason === "failed") retry = true;
           }
           while (cache.size > MAX_CACHED_FILES) {
             const oldest = cache.keys().next().value;
@@ -178,7 +254,27 @@ export async function runExtraction(options: ExtractionOptions): Promise<Extract
       if (texts.length === 0 && retry) continue;
       const fields = texts.length > 0 ? fileTextFields(texts.join("\n\n")) : { file_text: "", file_text_preview: "", file_code_tokens: "" };
       // A message deleted during the run is no reason to abort.
-      await os.update({ index, id: messageId, body: { doc: fields }, refresh: false }, { ignore: [404] });
+      try {
+        await withOpenSearchRetry(
+          () => os.update({ index, id: messageId, body: { doc: fields }, refresh: false }, { ignore: [404] }),
+          retryOptions,
+        );
+      } catch (error) {
+        // The write did not get through even with pauses: the message stays
+        // without `file_text` and the next run takes it up again.
+        consecutiveWriteFailures += 1;
+        stats.notWritten += 1;
+        options.report?.(`content of message ${messageId} not written (${describeOpenSearchFailure(error)})`);
+        if (consecutiveWriteFailures >= MAX_CONSECUTIVE_WRITE_FAILURES) {
+          throw new Error(
+            `OpenSearch refused ${consecutiveWriteFailures} writes in a row ` +
+              `(${describeOpenSearchFailure(error)}): the run stops here. ` +
+              `What was written stays; the next run continues.`,
+          );
+        }
+        continue;
+      }
+      consecutiveWriteFailures = 0;
       if (texts.length > 0) stats.updated += 1;
       else stats.marked += 1;
     }
@@ -193,7 +289,13 @@ export async function runExtraction(options: ExtractionOptions): Promise<Extract
     if (options.limit !== undefined && stats.candidates >= options.limit) break;
   }
 
-  await os.indices.refresh({ index });
+  try {
+    await withOpenSearchRetry(() => os.indices.refresh({ index }), retryOptions);
+  } catch (error) {
+    // The content is written either way; without the refresh it becomes
+    // visible a moment later, which is no reason to fail the run.
+    options.report?.("the index did not answer the final refresh", error);
+  }
   stats.durationMs = Date.now() - started;
   stats.averageFileMs =
     durations.length === 0 ? 0 : Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length);

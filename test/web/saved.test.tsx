@@ -122,9 +122,118 @@ describe("SavedSearches", () => {
     expect(view.textContent).toContain("vor 2 Stunden");
   });
 
-  it("names an entry without a term after its content", async () => {
+  it("names an entry without term and without agent question after its content", async () => {
     const view = await show({ entries: [entry({ q: "" })] });
     expect(view.textContent).toContain("Ohne Suchbegriff");
+  });
+
+  it("names an entry without a term by the first words of the agent question", async () => {
+    const withAgent = entry({
+      q: "",
+      agent: { question: "Wie hoch war die Rechnung im letzten Quartal?", at: "2026-12-03T01:05:00.000Z" },
+    });
+    const view = await show({ entries: [withAgent] });
+    expect(view.querySelector(".rcs-savedq")?.textContent).toBe("Wie hoch war die Rechnung…");
+    expect(view.textContent, "the generic hint is gone").not.toContain("Ohne Suchbegriff");
+  });
+
+  it("leaves the question alone when it is no longer than five words", async () => {
+    const withAgent = entry({
+      q: "",
+      agent: { question: "Wie hoch war die Rechnung", at: "2026-12-03T01:05:00.000Z" },
+    });
+    const view = await show({ entries: [withAgent] });
+    expect(view.querySelector(".rcs-savedq")?.textContent).toBe("Wie hoch war die Rechnung");
+  });
+
+  it("collapses whitespace and line breaks of the question", async () => {
+    const withAgent = entry({
+      q: "",
+      agent: { question: "  Wo steht\n\ndas?\tUnd\twarum?  ", at: "2026-12-03T01:05:00.000Z" },
+    });
+    const view = await show({ entries: [withAgent] });
+    expect(view.querySelector(".rcs-savedq")?.textContent).toBe("Wo steht das? Und warum?");
+  });
+
+  it("keeps the term as the label when the entry carries one", async () => {
+    const withAgent = entry({
+      q: "invoice",
+      agent: { question: "Wie hoch war die Rechnung im letzten Quartal?", at: "2026-12-03T01:05:00.000Z" },
+    });
+    const view = await show({ entries: [withAgent] });
+    expect(view.querySelector(".rcs-savedq")?.textContent).toBe("invoice");
+  });
+
+  it("cuts a question of one very long word and keeps surrogate pairs intact", async () => {
+    const long = entry({
+      q: "",
+      agent: {
+        question: "Donaudampfschifffahrtsgesellschaftskapitaenswitwenrentenversicherungsanstalt",
+        at: "2026-12-03T01:05:00.000Z",
+      },
+    });
+    const view = await show({ entries: [long] });
+    const label = view.querySelector(".rcs-savedq")?.textContent ?? "";
+    expect(label.length, "bounded in length").toBeLessThanOrEqual(61);
+    expect(label.endsWith("…"), "marked as cut").toBe(true);
+    expect(label.slice(0, -1), "the cut is a prefix of the question").toBe(
+      "Donaudampfschifffahrtsgesellschaftskapitaenswitwenrentenvers",
+    );
+
+    const emoji = entry({
+      q: "",
+      agent: { question: "🚀".repeat(70), at: "2026-12-03T01:05:00.000Z" },
+    });
+    const emojiView = await show({ entries: [emoji] });
+    const emojiLabel = emojiView.querySelector(".rcs-savedq")?.textContent ?? "";
+    expect(emojiLabel).toBe(`${"🚀".repeat(60)}…`);
+    expect(emojiLabel, "no lone surrogate").not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
+  it("cuts between characters a reader sees, not inside them", async () => {
+    // A heart with the emoji selector, a family of three joined by ZWJ and a
+    // flag of two regional indicators: each of them is one character for the
+    // reader and several code points for the string.
+    const joined = entry({
+      q: "",
+      agent: { question: `a${"❤️".repeat(70)}`, at: "2026-12-03T01:05:00.000Z" },
+    });
+    const view = await show({ entries: [joined] });
+    expect(view.querySelector(".rcs-savedq")?.textContent).toBe(`a${"❤️".repeat(59)}…`);
+
+    const family = entry({
+      q: "",
+      agent: { question: "👨‍👩‍👧".repeat(70), at: "2026-12-03T01:05:00.000Z" },
+    });
+    const familyView = await show({ entries: [family] });
+    expect(familyView.querySelector(".rcs-savedq")?.textContent).toBe(`${"👨‍👩‍👧".repeat(60)}…`);
+
+    const flag = entry({
+      q: "",
+      agent: { question: "🇩🇪".repeat(70), at: "2026-12-03T01:05:00.000Z" },
+    });
+    const flagView = await show({ entries: [flag] });
+    expect(flagView.querySelector(".rcs-savedq")?.textContent).toBe(`${"🇩🇪".repeat(60)}…`);
+  });
+
+  it("keeps right-to-left text whole", async () => {
+    const arabic = entry({
+      q: "",
+      agent: { question: "ما هو المبلغ الإجمالي للفاتورة في الربع الأخير؟", at: "2026-12-03T01:05:00.000Z" },
+    });
+    const view = await show({ entries: [arabic] });
+    expect(view.querySelector(".rcs-savedq")?.textContent).toBe("ما هو المبلغ الإجمالي للفاتورة…");
+  });
+
+  it("uses the same label for the delete button of an entry without a term", async () => {
+    const withAgent = entry({
+      q: "",
+      agent: { question: "Wie hoch war die Rechnung im letzten Quartal?", at: "2026-12-03T01:05:00.000Z" },
+    });
+    const view = await show({ entries: [withAgent] });
+    expect(view.querySelector("[data-rcs-saved-delete]")?.getAttribute("title")).toBe(
+      "Eintrag „Wie hoch war die Rechnung…“ löschen",
+    );
   });
 
   it("marks an entry with an agent history", async () => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { describe, expect, it } from "vitest";
-import { discoverInstallation, listResources, type DockerRequest } from "../../src/setup/init-docker.ts";
+import { discoverInstallation, listResources, proxyCandidates, type DockerRequest } from "../../src/setup/init-docker.ts";
 
 /**
  * A Docker Engine API that answers from a table. Paths are matched exactly, so a
@@ -262,5 +262,96 @@ describe("listResources", () => {
     // The caller turns this into a "names not checked" line; a silent empty list
     // would read as "nothing collides".
     await expect(listResources(fakeDocker({}).request)).rejects.toThrow(/answered 404/);
+  });
+});
+
+describe("discoverInstallation: the reverse proxy in front (P7)", () => {
+  /** The installation, plus containers that publish a web port to the host. */
+  function withProxies(entries: Array<{ address?: string; ports?: number[]; network?: string }>): Record<string, unknown> {
+    const routed = installation();
+    const routes = routed as unknown as Record<string, unknown>;
+    const list = routes["/containers/json"] as Array<Record<string, unknown>>;
+    entries.forEach((entry, index) => {
+      const id = `${index}`.repeat(12);
+      list.push({
+        Id: id,
+        Names: [`/mrs-apache-${index}`],
+        Image: "httpd:2.4",
+        Labels: { "com.docker.compose.service": `apache${index}`, "com.docker.compose.project": "mrs" },
+        Ports: (entry.ports ?? [80, 443]).map((port) => ({ PrivatePort: port, PublicPort: port, Type: "tcp" })),
+      });
+      routes[`/containers/${id}/json`] = {
+        Name: `/mrs-apache-${index}`,
+        Config: { Env: [], ExposedPorts: { "80/tcp": null }, Labels: {} },
+        NetworkSettings: { Networks: { [entry.network ?? "mrs_default"]: { IPAddress: entry.address ?? "172.18.0.5", Aliases: ["apache"] } } },
+      };
+    });
+    return routes;
+  }
+
+  it("names the address of the container that publishes a web port in the network", async () => {
+    // A proxy in its own container does not arrive from the loopback address:
+    // 172.19.0.3 by hand was the production workaround for exactly this.
+    const discovery = await discoverInstallation(fakeDocker(withProxies([{}])).request);
+
+    expect(discovery.trustProxy).toBe("172.18.0.5");
+    expect(discovery.notes.join("\n")).toContain("172.18.0.5");
+  });
+
+  it("says nothing when no container publishes a web port in that network", async () => {
+    const routes = withProxies([{ ports: [8080] }]);
+
+    const discovery = await discoverInstallation(fakeDocker(routes).request);
+
+    expect(discovery.trustProxy).toBeUndefined();
+  });
+
+  it("ignores a web port published by a container outside the Rocket.Chat network", async () => {
+    // A load balancer in front of something else publishes 443 too; its address
+    // in another network says nothing about who fronts Rocket.Chat.
+    const discovery = await discoverInstallation(fakeDocker(withProxies([{ network: "published" }])).request);
+
+    expect(discovery.trustProxy).toBeUndefined();
+  });
+
+  it("refuses to guess between two containers that both publish a web port", async () => {
+    const discovery = await discoverInstallation(
+      fakeDocker(withProxies([{ address: "172.18.0.5" }, { address: "172.18.0.4" }])).request,
+    );
+
+    expect(discovery.trustProxy).toBeUndefined();
+    expect(discovery.notes.join("\n")).toMatch(/more than one container.*80 or 443/);
+  });
+
+  it("does not take Rocket.Chat itself for the proxy", async () => {
+    // A container that is the installation must never be offered as the side to
+    // trust: the service would believe its X-Forwarded-For.
+    const routes = installation();
+    const list = routes["/containers/json"] as Array<Record<string, unknown>>;
+    const rocketChat = list.find((entry) => entry.Id === ROCKETCHAT_ID) as Record<string, unknown>;
+    rocketChat.Ports = [{ PrivatePort: 80, PublicPort: 80, Type: "tcp" }];
+
+    const discovery = await discoverInstallation(fakeDocker(routes).request);
+    expect(discovery.trustProxy).toBeUndefined();
+
+    const candidates = await proxyCandidates(fakeDocker(installation()).request, "mrs_default");
+    expect(candidates).toEqual([]);
+  });
+
+  it("does not trust a container that publishes a web port but looks like no proxy", async () => {
+    // Any web application can publish 80; trusting it would make its forwarded
+    // address a free pass past the per-connection limits.
+    const routes = withProxies([{}]);
+    const list = routes["/containers/json"] as Array<Record<string, unknown>>;
+    const names = (entry: Record<string, unknown>): unknown[] => (entry.Names ?? []) as unknown[];
+    const candidate = list.find((entry) => names(entry)[0] === "/mrs-apache-0") as Record<string, unknown>;
+    candidate.Image = "grafana/grafana:11";
+    candidate.Names = ["/mrs-grafana-1"];
+    candidate.Labels = { "com.docker.compose.service": "grafana", "com.docker.compose.project": "mrs" };
+
+    const discovery = await discoverInstallation(fakeDocker(routes).request);
+
+    expect(discovery.trustProxy).toBeUndefined();
+    expect(discovery.notes.join("\n")).toMatch(/mrs-grafana-1.*does not look like a proxy/);
   });
 });

@@ -32,6 +32,113 @@ at least the minor version.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-08
+
+### Changed
+
+- An entry without a search term is named by the first words of the agent
+  question it was asked with, cut after five words or 60 characters plus an
+  ellipsis. "Without search term" stands only on an entry with neither a term nor
+  a question.
+- A search reaches the "Saved searches" block only through **Save search**. The
+  page used to write every search into the list about a second after it ran,
+  which filled the list with intermediate states nobody meant to keep. Entries
+  saved before stay; an agent run still attaches its history to the entry of its
+  search by itself. Without a term and without a filter the button stays off —
+  there is nothing to save.
+- The search page no longer carries an **Administration** button in its header,
+  not even for administrators. The search administration is reached through the
+  **MyRocketSearch** entry in Rocket.Chat's administration sidebar, or by its
+  address (`/home?view=admin`).
+- The search node's heap and the container limit around it are configurable from
+  `.env`: `RCSEARCH_OPENSEARCH_HEAP` (default `1g`) and
+  `RCSEARCH_OPENSEARCH_MEM_LIMIT` (default `2g`). A larger archive — or one with
+  file text, where an extraction run failed with `circuit_breaking_exception` at
+  a 1 GB heap — raises both without editing the compose file; the defaults keep
+  the previous sizing. `docs/operations.md` names the sizes to plan with.
+- Text and code files are sent to the extractor with a type it reads, not with the
+  type the uploading client claimed: a `.txt` stored as
+  `application/force-download`, or a `.php` as `application/x-php`, was refused
+  with "unsupported format" although its content is plain text. The extension
+  decides now: `text/plain` for text and code files, `text/html` for HTML. Audio
+  and video are not uploaded at all — without transcription the answer can only
+  be "no text".
+- `init` takes `RCSEARCH_TRUST_PROXY` from the proxy itself: the one container in
+  Rocket.Chat's network that publishes port 80 or 443 and names itself as a proxy
+  gives its address in that network (a proxy in a container does not arrive from
+  loopback; a web port alone is no proof, so an unrecognised container is named
+  and the value stays `loopback`). Without the socket, with two such containers,
+  or with none it writes `loopback` and names it as an assumption. The self check
+  compares the configured address with that container and notes another address
+  in yellow.
+- `init` and the self check read `First_Channel_After_Login` and note that a fresh
+  login then lands in a channel instead of the start page, where display mode
+  `home` has no search. Neither changes the setting.
+
+### Fixed
+
+- The magnifier no longer ends in a loop between the start page and a channel
+  when Rocket.Chat's `First_Channel_After_Login` is set: the loader opens the
+  start page through the client's router instead of reloading it, and opens the
+  overlay instead of jumping a second time when the start page does not stay.
+- The compose example passed `RCSEARCH_ROLES=api` to the search service, but the
+  agent routes exist only with the role `agent`: on a Docker installation the
+  agent could not be switched on from the administration at all — the config
+  route answered 404. The service now carries `api,agent`. The role only
+  registers the routes; the switch in the administration still decides whether
+  the agent answers (off is the default, then the config reports `enabled:
+  false` and a run gets 404). The smoke installation carries the role as well.
+- The extractor's container limit was 512 MB, while text recognition of a scanned
+  PDF peaks at about 1 GB: the out-of-memory killer ended the container on the
+  first production install, and that file's text never reached the index. The
+  limit is 2 GB now.
+- The extract run no longer dies on an OpenSearch `429`
+  (`circuit_breaking_exception`): a transient answer is waited out (doubling pause
+  from one to 32 seconds, seven attempts), the message counts as `not written` if
+  the write stays refused, and the run goes on instead of ending with a stack
+  trace. Five messages in a row whose write stays refused end the run with one
+  line; the command reports such a failure in one line and exits non-zero when
+  files stay `failed` or messages stayed unwritten, so a run that left work undone
+  is not reported as success.
+- The extractor's verdicts are no longer treated as technical failures. A refused
+  file (unsupported type, no transcription, security limit, invalid input,
+  unreadable bytes) is marked as processed with its reason and is not uploaded
+  again on the next run; only `failed` is retried. The report counts every reason
+  apart (`unsupported type`, `no transcription`, `security limit`, `invalid
+  input`, `unreadable bytes`).
+- An edit of a message no longer drops the mark "without text": the live path
+  rewrote the document without `file_text`, so the next extract run uploaded the
+  file the extractor had already refused.
+- Direct messages are shown with the name of the other person instead of the
+  room id: hits, the room facet, room filter chips, the room picker and the
+  export resolve it per viewer from the requesting person's subscriptions and
+  follow `UI_Use_Real_Name`. `in:<name>` and `-in:<name>` find a direct room by
+  the counterpart's username or display name (a group conversation, which
+  carries the list of the others, is reached through its chip or its id).
+  Nothing is written into the index — the name is resolved at query time, so no
+  rebuild is needed.
+- The loader call stands **first** in `Custom_Script_Logged_In`; the operator's
+  script follows unchanged. Rocket.Chat wraps the whole field in one function, so
+  a statement that threw in the operator's script kept everything after it from
+  running — on production a `ReferenceError` in line 34 meant no search button at
+  all. A loader an earlier version appended behind the script is moved to the
+  front; the run stays fixed (a second run writes nothing) and `setup --restore`
+  still removes exactly the loader line.
+- `init` and `setup` write non-ASCII characters in `Custom_Script_Logged_In` as
+  `\uXXXX`. Rocket.Chat 8.9.1 announces `Content-Length` for the script bundle in
+  UTF-16 code units, so every character outside ASCII shortened the response by
+  its extra UTF-8 bytes, the browser dropped the truncated bundle and no custom
+  script ran (production, 08.12.2026: 24 such characters). In a string or comment
+  the escape means the same as the character. `Layout_Home_Body` is HTML and not
+  part of that bundle, so it keeps its characters.
+- The self check no longer trusts the setting alone: it counts the bytes a
+  `Custom_Script_*` field costs against the length Rocket.Chat announces for it,
+  fetches the bundle the browser receives (`/home` → `/scripts_<hash>.js`), and
+  reports red when the field holds characters outside ASCII, when the answer ends
+  before its announced length, when it does not parse, or when it does not carry
+  the loader — the case that was green while nothing ran. A loader that is not the
+  field's first statement is a yellow hint.
+
 ## [1.0.2] - 2026-12-08
 
 ### Changed

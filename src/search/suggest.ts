@@ -31,6 +31,7 @@ import { parseQuery } from "./parse.ts";
 import {
   allowedRoomIntersection,
   authorValues,
+  directRoomIdsOf,
   exclusionQuery,
   filterClauses,
   mentionValues,
@@ -209,6 +210,13 @@ export async function suggestTerms(deps: SuggestDeps, options: SuggestOptions): 
   // documents that the click excludes, and the counter would stand higher than
   // the hit list.
   const negatedHas = parsed.negatedHas ?? [];
+  // A direct room has no name in the index: the same translation as in the
+  // search, otherwise a suggestion would count messages the click does not show.
+  const permitted = new Set(allowedRoomIds);
+  const roomIds = directRoomIdsOf(parsed.rooms, options.user.directRoomLabels).filter((id) => permitted.has(id));
+  const excludeRoomIds = directRoomIdsOf(parsed.negatedRooms ?? [], options.user.directRoomLabels).filter((id) =>
+    options.user.allowedRoomIds.has(id),
+  );
   const excludeAuthors = [
     ...new Set([
       ...(parsed.negatedAuthors ?? []),
@@ -236,6 +244,7 @@ export async function suggestTerms(deps: SuggestDeps, options: SuggestOptions): 
       ? { requestedRoomIds: allowedRoomIds }
       : {}),
     ...(parsed.rooms.length > 0 ? { roomNames: parsed.rooms.map((name) => name.toLowerCase()) } : {}),
+    ...(roomIds.length > 0 ? { roomIds } : {}),
     ...(authors.length > 0 ? { authors } : {}),
     ...(mentions.length > 0 ? { mentions } : {}),
     ...(after !== undefined ? { after } : {}),
@@ -251,6 +260,7 @@ export async function suggestTerms(deps: SuggestDeps, options: SuggestOptions): 
     ...(parsed.negatedRooms !== undefined && parsed.negatedRooms.length > 0
       ? { excludeRoomNames: parsed.negatedRooms.map((name) => name.toLowerCase()) }
       : {}),
+    ...(excludeRoomIds.length > 0 ? { excludeRoomIds } : {}),
     ...(excludeAuthors.length > 0 ? { excludeAuthors } : {}),
     ...(excludeMentions.length > 0 ? { excludeMentions } : {}),
     ...(negatedHas.includes("file") ? { excludeFile: true } : {}),

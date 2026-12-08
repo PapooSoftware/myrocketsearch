@@ -92,6 +92,11 @@ const HOME_ANCHOR = "#rc-search-root";
  * intent would be forgotten after the jump (measured 03.12.2026).
  */
 const OPEN_FLAG = "rcs:open-home";
+/**
+ * After a jump to the start page, how long a second trigger counts as "the jump
+ * did not stay" and opens the overlay instead of jumping again.
+ */
+const HOME_JUMP_GUARD_MS = 10_000;
 const BUTTON_LABEL = "MyRocketSearch";
 /**
  * The keys that the search state carries in the address of the Rocket.Chat page
@@ -155,7 +160,11 @@ export interface LoaderDeps {
   fetchAdminRole?: () => Promise<boolean>;
   /** Login of the service; if it is missing, the loader reads Meteor tokens. */
   sessions?: SessionClient;
-  /** Navigation; tests replace it, because jsdom does not navigate. */
+  /**
+   * Navigation by a full page load. Unused since 1.1.0: the jump to the start page
+   * goes through the client's router (pushState + popstate). Kept so existing
+   * embeddings that pass it do not break.
+   */
   navigate?: (url: string) => void;
 }
 
@@ -404,7 +413,6 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
   const sessions: SessionClient =
     deps.sessions ??
     createSessionClient({ basePath, localStorage: win.localStorage, sessionStorage: win.sessionStorage });
-  const navigate = deps.navigate ?? ((url: string) => win.location.assign(url));
   /**
    * Asks the role at its own service (ticket K-019). Without login values there is
    * nothing to ask; without an answer "no role" applies — the entry in the
@@ -542,6 +550,8 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
   /** Search state of a click that waits for the anchor. */
   let pendingHome: string | undefined;
   let pendingHomeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** When the loader last sent the person to the start page (loop guard). */
+  let homeJumpAt: number | undefined;
   /** Search state of the frame that last stood in the anchor. */
   let lastHomeSearch: string | undefined;
   /** The frame in the main area; only it may write the page's address. */
@@ -1175,14 +1185,24 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
     // in a channel. The overlay remains only the fallback without a
     // home page (display mode overlay).
     if (config.displayMode === "home" && !onHomeRoute()) {
-      try {
-        win.sessionStorage.setItem(OPEN_FLAG, "1");
-      } catch {
-        // Locked storage: the mark is missing, and /home does not carry it in the
-        // address — the click then leads to the home page without opening the
-        // search. The floating button and the shortcut remain as ways.
+      // A jump that did not stay: Rocket.Chat sent the person away from the
+      // start page again (First_Channel_After_Login). Jumping once more would
+      // loop; the search opens above the current page instead.
+      if (homeJumpAt !== undefined && Date.now() - homeJumpAt < HOME_JUMP_GUARD_MS) {
+        homeJumpAt = undefined;
+        clearPendingHome();
+        openOverlay(search);
+        return;
       }
-      navigate(`/home${search.length > 0 ? `?${search}` : ""}`);
+      homeJumpAt = Date.now();
+      // The client's own way (Rocket.Chat 8.9 navigates with pushState and fires
+      // popstate itself, client/router/index.tsx): no full page load, so
+      // Rocket.Chat does not run its after-login redirect again. The loader keeps
+      // running across the jump, so it redeems the intent itself — on the start
+      // page, waiting for the anchor like a click there would.
+      win.history.pushState(null, "", `/home${search.length > 0 ? `?${search}` : ""}`);
+      win.dispatchEvent(new PopStateEvent("popstate"));
+      decide(search, fromUrl);
       return;
     }
     // A link in the address opens the anchor, but forces no overlay on

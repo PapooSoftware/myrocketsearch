@@ -145,7 +145,9 @@ describe("Room rows (K-070)", () => {
     expect(targets).toEqual([
       "/channel/public",
       "/group/private",
-      "/direct/counterpart",
+      // A direct room is opened by its identifier: its name is the counterpart's
+      // display name, and a display name is no address (export uses the same form).
+      "/direct/R-d",
     ]);
   });
 

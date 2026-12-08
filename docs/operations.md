@@ -68,7 +68,8 @@ The content of uploaded files is searchable, not just their name: PDF with a
 text layer, DOCX/XLSX/PPTX, ODF, HTML, and images or scanned pages through text
 recognition (Tesseract). Extraction runs in a separate service (Xberg, formerly
 Kreuzberg) inside the same network — a large PDF therefore does not occupy the
-search node's heap.
+search node's heap while it is parsed. The text taken over does count toward it:
+see the section Memory for the heap that an archive with file texts needs.
 
 The bound image is `ghcr.io/xberg-io/xberg:1.3.2`, the newest stable tag of that
 line (as of 03.12.2026). The old line `kreuzberg-dev/kreuzberg-full` sits at
@@ -94,19 +95,65 @@ docker compose exec rc-search-indexer \
 ```
 
 The run names the language used for text recognition and counts why a file
-contributed nothing: `too large` (limit 20 MB per file), `not in GridFS`
-(a different storage type), `storage missing` (the message carries a file that
-no longer exists), `no text` (an image without writing) and `failed`. New files
-are written by the indexer on the event itself; the run catches up with the
-stock — **after a rebuild as well**, because a new index is created without
-`file_text`. A rebuild is also needed when the index predates this version:
-otherwise OpenSearch creates the fields dynamically, without the German
-analyzer, and the content is only findable verbatim (the indexer reports this at
-start and in the run).
+contributed nothing: `without text` (an image without writing, an empty scan),
+`unsupported type` (the extractor does not read this format),
+`no transcription` (audio or video: not sent, no transcription is configured),
+`security limit` (the extractor's own limits, e.g. a document beyond its size rules),
+`invalid input` (the extractor judged the file invalid),
+`unreadable bytes` (broken PDF or image),
+`too large` (limit 20 MB per file), `not in GridFS` (a different storage type),
+`storage missing` (the message carries a file that no longer exists) and
+`failed`. New files are written by the indexer on the event itself; the run
+catches up with the stock — **after a rebuild as well**, because a new index is
+created without `file_text`. A rebuild is also needed when the index predates
+this version: otherwise OpenSearch creates the fields dynamically, without the
+German analyzer, and the content is only findable verbatim (the indexer reports
+this at start and in the run).
 
 Whatever stays without content is noted as processed: the next run leaves it
-alone. Only `failed` is retried. A message with several files carries their
-contents together; the heading then shows all names.
+alone. Only `failed` (and `not written`) is retried — everything else is a
+verdict, and a verdict does not become better by repeating the upload. A message
+with several files carries their contents together; the heading then shows all
+names. The index has no state per file, only per message: a message whose other
+file delivered text counts as done, so a file that failed next to a readable one
+is not taken up again — that is the one case a re-run does not repair.
+
+**What is sent.** The type stored with the upload is not what the extractor reads
+by: clients store a `.txt` as `application/force-download` or a `.php` as
+`application/x-php`, and the extractor refuses both types although the content is
+plain text (measured against `ghcr.io/xberg-io/xberg:1.3.2`: `text/plain` is
+accepted for every text-like file, while `application/x-php`, `application/sql`,
+`text/css`, `text/x-log` and `text/javascript` are refused). The extension
+therefore decides: text and code files are sent as `text/plain` (HTML as
+`text/html`, so that the tags stay out of the index) — the one type the extractor
+accepts for all of them. Its own format readers (CSV, JSON, XML, YAML, mail,
+Markdown) are deliberately not used: they are accepted, but they bring limits of
+their own, so a CSV beyond 100,000 table cells or deeply nested JSON would be
+refused although the bytes are readable. A file whose stored type says nothing
+(`application/force-download`, `application/octet-stream`, empty) and whose
+extension is not text-like is left to the extractor, which then sniffs the
+content. Audio and video are not sent at all: without a transcription service the
+answer can only be "no text", and skipping the upload saves the read from GridFS.
+
+Because the run marks negatives (empty `file_text`, no separate reason field in
+the index), it does not touch those files again. To obtain text for files that
+were marked without text — after enabling a transcription service, or with a
+larger cell limit — create a new index (`rebuild`); a fresh index starts without
+`file_text` and the following run reads every file again.
+
+**When the search node pushes back.** A run over a large archive writes far more
+than a small node enjoys: with a 1 GB heap the circuit breaker answers `429`
+(`circuit_breaking_exception`) while writing `file_text`, and a run that treats
+that as fatal throws away hours of work. The run waits instead — the pause
+doubles from one second to 32 seconds, seven attempts in total — and continues;
+`502`, `503`, `504` and connection errors are handled the same way. Only when one
+message's write stays refused after that is it counted as `failed`, and the run
+goes on with the next message. A request the node rejects (`400`, `404`) is not
+repeated: it would produce the same answer. Five messages in a row whose write
+stays refused end the run with one line — a node that rejects that many writes is
+broken, and waiting a minute per remaining message would turn an outage into
+hours. The command exits non-zero when files stay `failed` or messages stayed
+unwritten; the summary is printed either way.
 
 Beside the Rocket.Chat network, the extractor needs an address: inside the
 container it is `http://xberg:8000` — the compose file leaves
@@ -128,7 +175,10 @@ The extractor is a service without access control and therefore belongs in its
 own network with the indexer (as `deploy/compose.example.yml` sets it up).
 Whoever may change its address decides where file bytes go — the admin area
 checks the form, not the recipient; link-local and metadata addresses are
-blocked.
+blocked. That network also carries the assumption behind the type we send: an
+HTML, XML or mail file is read by a format parser, so the extractor must resolve
+no entities and fetch no remote resources — a network without egress guarantees
+that, whatever the file itself asks for.
 
 The language of text recognition comes from Rocket.Chat's instance language; if
 it is empty (the common case on 8.9), `index.ocrLanguages` applies (default
@@ -136,13 +186,43 @@ it is empty (the common case on 8.9), `index.ocrLanguages` applies (default
 
 ## Memory
 
-OpenSearch needs at least a 1 GB heap for around 500,000 messages. Measured: with
-512 MB and two full indices the circuit breaker trips at 83 % occupancy and
-ordinary queries fail with `circuit_breaking_exception`; with 1 GB the same
-queries pass. The production example therefore sets `-Xms1g -Xmx1g` and
-`mem_limit: 2g` — the container limit must leave room for JVM overhead beyond the
-heap. A `mem_limit` equal to the heap gets the JVM killed by the cgroup OOM
-killer (measured: 1 GiB limit, 512 MB heap, JVM at 1.03 GB RSS).
+Two numbers decide whether the search node serves the archive: the heap and the
+container limit around it.
+
+| Archive | Heap | Container limit |
+|---|---|---|
+| up to about 500,000 messages without file contents | 1 GB | 2 GB |
+| about 500,000 messages with file contents, or a larger archive | 2 GB | 4 GB |
+
+The first row is the default of `deploy/compose.example.yml` and the sizing that
+was measured for queries. The second applies the same ratio to the case that was
+measured as a failure: a content extraction over an archive with file texts. Both
+values come from `.env` (`RCSEARCH_OPENSEARCH_HEAP` and
+`RCSEARCH_OPENSEARCH_MEM_LIMIT`, documented in `deploy/env.example`), so a larger
+archive raises them there without editing the compose file, and
+`docker compose up -d` recreates the node with the new size.
+
+Measured: with a 512 MB heap and two full indices the circuit breaker trips at
+83 % occupancy and ordinary queries fail with `circuit_breaking_exception`; with
+1 GB the same queries pass. An extraction run over a production-sized archive
+(about 500,000 messages plus file text) still ended in `circuit_breaking_exception`
+(429) at a 1 GB heap and ran through at 4 GB with a peak of about 1 GB — 2 GB
+keeps a factor of two above that peak, it is a derivation, not a second
+measurement. The container limit must leave room for JVM overhead beyond the
+heap and is therefore at least twice the heap. A `mem_limit` equal to the
+heap gets the JVM killed by the cgroup OOM killer (measured: 1 GiB limit, 512 MB
+heap, JVM at 1.03 GB RSS).
+
+Neither value belongs above half of the machine's memory: a node that has to be
+restarted or snapshotted while another service works still needs room. The heap
+is locked in RAM (`bootstrap.memory_lock`), so a heap larger than the free memory
+keeps the node from starting instead of degrading.
+
+The extractor has a cap of its own. Text recognition of a scanned document peaks
+at about 1 GB, so the compose file gives it 2 GB; the input stays bounded by
+20 MB per file. At 512 MB the cgroup OOM killer ended the container on the first
+production install, and that file's text never reached the index — the message
+stayed findable through its file name only.
 
 ## Request timeout
 
@@ -250,7 +330,7 @@ run.
 
 ## Self check
 
-The service checks thirteen items on start and stores the report; the
+The service checks sixteen items on start and stores the report; the
 administration area shows it in the card **Connection to Rocket.Chat**, and the
 same report is available as text:
 
@@ -264,12 +344,13 @@ docker compose exec rc-search \
 `doctor` exits 1 while any item is red — a start script can act on that. A
 yellow item is a note that needs no action (the instance language differs
 from the index language, or the index language could not be read); it stays
-green for the exit code. The items are: loader script, anchor, visibility of the
-anchor, administrator roles of the instance, instance language, language of the
-index against the setting, site URL against the address of access, MongoDB
-readable, OpenSearch reachable, index alias present, loader delivered, key set,
-bind address. A red item does **not** stop the service: the administration
-should show it, not the start prevent it.
+green for the exit code. The items are: loader script, the script bundle the
+browser receives, anchor, visibility of the anchor, administrator roles of the
+instance, instance language, first channel after login, language of the index
+against the setting, site URL against the address of access, trust proxy against
+the proxy container, MongoDB readable, OpenSearch reachable, index alias present,
+loader delivered, key set, bind address. A red item does **not** stop the
+service: the administration should show it, not the start prevent it.
 
 Two items are a judgement call and are explained here:
 
@@ -288,6 +369,29 @@ Two items are a judgement call and are explained here:
   (`<own address>/static/loader.js`). The path through the proxy cannot be
   measured from inside — that is what the browser check is for
   (docs/install.md, step 7).
+- **Script bundle.** The check reads what the browser actually receives:
+  Rocket.Chat's home page names a `/scripts_<hash>.js`, and that file is fetched
+  and measured. Fields carrying characters outside ASCII are red with the exact
+  number of bytes they cost — 8.9 announces the bundle's length in UTF-16 code
+  units and sends UTF-8, so the file arrives short and the browser drops it. An
+  answer that ends before its announced length (a shortening proxy), a bundle that
+  does not parse, or one without the loader path is red too — the item that was
+  green on production while no custom script ran at all (08.12.2026). A loader
+  that is not the field's first statement is a yellow note: it only breaks when a
+  statement above it throws.
+- **Trust proxy.** With the Docker socket the check looks for the one container
+  in Rocket.Chat's network that publishes port 80 or 443 and names itself as a
+  proxy, and compares its address with `RCSEARCH_TRUST_PROXY`; another address is
+  a yellow note ("the proxy got another address, or that address belongs to
+  another application"). A container that publishes a web port without looking
+  like a proxy is never offered: trusting its forwarded address would turn
+  `X-Forwarded-For` into a free pass past the per-connection limits. The service
+  container has no socket by default, so in most installations the item says that
+  it could not look — a note, not a defect.
+- **First channel.** `First_Channel_After_Login` sends a fresh login into a
+  channel instead of `/home`; in display mode `home` the search is then not on the
+  start page. A note: the setting is the operator's choice, and neither `init` nor
+  the check changes it.
 
 ## Setup and its way back
 
@@ -298,9 +402,20 @@ container:
 
 | Setting | Value |
 |---|---|
-| `Custom_Script_Logged_In` | the loader call to `/rc-search/static/loader.js`; appended behind a script that is already there |
+| `Custom_Script_Logged_In` | the loader call to `/rc-search/static/loader.js` — first in the field; a script of your own follows unchanged, and non-ASCII characters are written as `\uXXXX` |
 | `Layout_Home_Body` | `<div id="rc-search-root"></div>`; added beside a home page that is already there |
 | `Layout_Home_Custom_Block_Visible` | `true` |
+
+Both text fields are merged, never replaced. The loader stands **first** because
+Rocket.Chat runs the whole field as one function: a statement that throws above
+it would keep it from ever starting (the production case on 08.12.2026). The
+non-ASCII escapes exist for the same delivery: 8.9 announces the bundle's
+`Content-Length` in UTF-16 code units, so a raw character there cuts the file and
+the browser drops it. `\u00e4` names the a-umlaut: in a string or comment the
+escape is the same string as the character itself.
+`Layout_Home_Body` is HTML and is not part of that bundle, so it keeps its
+characters. The self check reads the served bundle and names a truncated one
+(docs/operations.md, "Self check").
 
 A second run writes only differing values. The backup is created on the first
 run and **not** overwritten afterwards: it holds the state before the first
@@ -318,8 +433,11 @@ docker compose run --rm -e RCSEARCH_SETUP_ADMIN -e RCSEARCH_SETUP_PASSWORD \
 The way back takes only the setup's own part out of the two text fields: the
 loader line from `Custom_Script_Logged_In` and the anchor from
 `Layout_Home_Body`. Whatever else stands there — before or after the setup —
-stays. A field that holds nothing but the setup's part (written by a version that
-replaced the value) gets the backed-up value. The switch
+stays; the script keeps the `\uXXXX` escapes the setup wrote, so the bundle stays
+complete. A field that holds nothing but the setup's part (written by a version
+that replaced the value) gets the backed-up value exactly as it was saved —
+including raw characters outside ASCII, which is the state before the setup. The
+switch
 `Layout_Home_Custom_Block_Visible` goes back to its backed-up value; if it did not
 exist before, it stays as it is and is reported as "untouched": this API cannot
 delete it, and a guessed value would be worse than the current one. The way back
