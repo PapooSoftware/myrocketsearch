@@ -30,7 +30,7 @@ language model.
 
 ## Status
 
-- **Version 1.1.0** — its history and the rule that counts the version are in
+- **Version 1.1.1** — its history and the rule that counts the version are in
   [CHANGELOG.md](CHANGELOG.md).
 - **Tested with Rocket.Chat 8.9.0 and 9.1.0** (measured 2026-12-03 and 2026-12-07),
   MongoDB 8.0 as a replica set, OpenSearch 3.10 and Node 24 in the image. What the
@@ -70,14 +70,14 @@ read-only database account, writes the three Rocket.Chat entries and leaves
 Rocket.Chat and stores neither; for the self check it leaves a personal access
 token of the Rocket.Chat administrator in `.env`.
 
-The two addresses below carry the version of this repository (1.1.0); the release
-you install carries its own tag, so replace `1.1.0` with that tag. While the
+The two addresses below carry the version of this repository (1.1.1); the release
+you install carries its own tag, so replace `1.1.1` with that tag. While the
 repository is private, the download needs a token and the image needs
 `docker login ghcr.io` first.
 
 ```bash
 mkdir myrocketsearch && cd myrocketsearch
-curl -fsSL https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/compose.example.yml \
+curl -fsSL https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.1/deploy/compose.example.yml \
   -o compose.yml
 
 docker run --rm -it --network host \
@@ -86,7 +86,7 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:1.1.0 init
+  ghcr.io/papoosoftware/myrocketsearch:1.1.1 init
 ```
 
 **2. Start the service.** OpenSearch, the service and the indexer start; the

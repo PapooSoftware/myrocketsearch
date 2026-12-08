@@ -114,7 +114,7 @@ services:
   # If the proxy runs in a compose network of its own, the `networks` block
   # further below is the right way — then remove `ports`.
   rc-search:
-    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.1.0}
+    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.1.1}
     depends_on:
       opensearch:
         condition: service_healthy
@@ -211,7 +211,7 @@ services:
   # index. The same image, the same data directory (resume token), a different
   # command.
   rc-search-indexer:
-    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.1.0}
+    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.1.1}
     depends_on:
       rc-search:
         condition: service_started
@@ -319,7 +319,7 @@ services:
   # or it is already there; only in the third case does it fetch the packages. The second
   # start therefore does nothing.
   analyzer-resources:
-    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.1.0}
+    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.1.1}
     user: "0:0"
     environment:
       # The same language as the search service and the indexer: the profile decides whether

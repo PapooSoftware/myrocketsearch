@@ -66,6 +66,48 @@ function installation(overrides: { networks?: Record<string, unknown>; mongoUrl?
 }
 
 describe("discoverInstallation", () => {
+  it("does not take a proxy or database container for Rocket.Chat because of its name (1.1.1)", async () => {
+    // A compose project named rocketchat-docker (seen on the first production
+    // installation, 08.12.2026): its proxy and database carry "rocketchat" in the
+    // container name, the proxy even in its locally built image name. 1.1.0
+    // counted all three and refused to guess.
+    const routes = installation();
+    (routes["/containers/json"] as unknown[]).push(
+      {
+        Id: "cccccccccccc",
+        Names: ["/rocketchat-web"],
+        Image: "rocketchat-docker-apache",
+        Labels: { "com.docker.compose.service": "apache", "com.docker.compose.project": "rocketchat-docker" },
+      },
+      {
+        Id: "dddddddddddd",
+        Names: ["/rocketchat-db"],
+        Image: "mongo:8.2.5",
+        Labels: { "com.docker.compose.service": "db", "com.docker.compose.project": "rocketchat-docker" },
+      },
+    );
+    const docker = fakeDocker(routes);
+
+    const discovery = await discoverInstallation(docker.request);
+
+    expect(discovery.serviceName).toBe("rocketchat");
+    expect(discovery.internalUrl).toBe("http://rocketchat:3000");
+  });
+
+  it("still finds Rocket.Chat by its image without a compose label", async () => {
+    const routes = installation();
+    const list = routes["/containers/json"] as Array<{ Labels?: Record<string, string>; Names: string[] }>;
+    const rocketChat = list[0];
+    if (rocketChat === undefined) throw new Error("the fixture lists no container");
+    rocketChat.Labels = {};
+    rocketChat.Names = ["/chat"];
+    const docker = fakeDocker(routes);
+
+    const discovery = await discoverInstallation(docker.request);
+
+    expect(discovery.internalUrl).toBe("http://rocketchat:3000");
+  });
+
   it("reads network, service name, port and MongoDB from the running installation", async () => {
     const docker = fakeDocker(installation());
 

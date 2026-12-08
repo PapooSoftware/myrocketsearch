@@ -102,12 +102,20 @@ export interface DockerDiscovery {
 
 const NETWORKS_TO_IGNORE = new Set(["bridge", "host", "none"]);
 
+/**
+ * Rocket.Chat by its compose service or its image, never by the container name:
+ * a compose project called rocketchat-docker names its proxy rocketchat-web and
+ * its database rocketchat-db, and the proxy's locally built image is called
+ * rocketchat-docker-apache (seen on the first production installation, 1.1.1).
+ * The image counts by the last part of its repository path — rocket.chat or
+ * rocketchat, as Rocket.Chat publishes it — not by a substring.
+ */
 function isRocketChat(container: ContainerSummary): boolean {
   const service = container.Labels?.["com.docker.compose.service"];
   if (service === "rocketchat" || service === "rocket.chat") return true;
-  const image = (container.Image ?? "").toLowerCase();
-  if (image.includes("rocket.chat") || image.includes("rocketchat")) return true;
-  return (container.Names ?? []).some((name) => /rocket.?chat/i.test(name));
+  const repository = ((container.Image ?? "").toLowerCase().split("@")[0] ?? "").replace(/:[^/:]*$/, "");
+  const last = repository.split("/").pop() ?? "";
+  return last === "rocket.chat" || last === "rocketchat";
 }
 
 function isMongo(container: ContainerSummary): boolean {

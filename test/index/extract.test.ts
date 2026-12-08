@@ -119,6 +119,10 @@ describe("extractText", () => {
       { code: 1016, error_type: "security", reason: "security-limit" },
       { code: 1003, error_type: "validation", reason: "invalid" },
       { code: 1001, error_type: "parsing", reason: "unreadable" },
+      // Text recognition gave up on the image (1.1.1). Measured on the first
+      // production installation: a 4032x3024 photo needs more image memory than
+      // the extractor allows; the same bytes fail the same way on every run.
+      { code: 1002, error_type: "ocr", reason: "unreadable" },
     ] as const;
     for (const entry of cases) {
       const { fetch } = fakeFetch(

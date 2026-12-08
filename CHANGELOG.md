@@ -32,6 +32,21 @@ at least the minor version.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-08
+
+### Fixed
+
+- `init` no longer takes a reverse proxy or a database container for Rocket.Chat
+  because "rocketchat" appears in its container or image name. Rocket.Chat is
+  recognised by its compose service or by its image (`rocket.chat` /
+  `rocketchat` as the last part of the repository path). With a compose project
+  named `rocketchat-docker`, 1.1.0 counted the proxy `rocketchat-web` and the
+  database `rocketchat-db` as well and refused to guess; `MRS_INIT_RC_CONTAINER`
+  was the only way through.
+- The extract run treats the extractor's code `1002` (text recognition gave up on
+  an image, e.g. a photo beyond its image-memory limit) as `unreadable bytes`
+  instead of a failure, so the file is no longer uploaded again on every run.
+
 ## [1.1.0] - 2026-12-08
 
 ### Changed
