@@ -100,7 +100,8 @@ contributed nothing: `without text` (an image without writing, an empty scan),
 `no transcription` (audio or video: not sent, no transcription is configured),
 `security limit` (the extractor's own limits, e.g. a document beyond its size rules),
 `invalid input` (the extractor judged the file invalid),
-`unreadable bytes` (broken PDF or image),
+`unreadable bytes` (broken PDF or image, or an image text recognition gave up on —
+e.g. a large photo beyond the extractor's image-memory limit),
 `too large` (limit 20 MB per file), `not in GridFS` (a different storage type),
 `storage missing` (the message carries a file that no longer exists) and
 `failed`. New files are written by the indexer on the event itself; the run

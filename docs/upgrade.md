@@ -24,11 +24,11 @@ then pull the image:
 
 ```bash
 cd myrocketsearch
-# 1. the files of the new release (replace 1.1.0 / v1.1.0 with the new tag)
+# 1. the files of the new release (replace 1.1.1 / v1.1.1 with the new tag)
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.1/deploy/compose.example.yml -o compose.yml
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/env.example -o env.example
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.1/deploy/env.example -o env.example
 
 # 2. keep the image that is running now, for a rollback - before MRS_VERSION in
 #    .env changes
@@ -51,7 +51,7 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:1.1.0 init
+  ghcr.io/papoosoftware/myrocketsearch:1.1.1 init
 
 # 5. switch
 docker compose pull
@@ -67,6 +67,14 @@ walks through that.
 
 Settings in `data.sqlite` and the index survive. The indexer resumes the change
 stream at the stored position.
+
+## 1.1.0 → 1.1.1: the normal case
+
+Two corrections, no new setting and no index change: `init` recognises
+Rocket.Chat by its compose service or image instead of a name, and the extract
+run no longer retries images text recognition gave up on. Update as in the
+normal case above; `init` has nothing to write. Files counted as `failed` with
+code `1002` before are picked up as `unreadable bytes` by the next `extract` run.
 
 ## 1.0.2 → 1.1.0: new compose file, one `init` run, one Rocket.Chat restart
 
@@ -194,9 +202,9 @@ docker volume ls | grep -E 'mrs-opensearch-data|mrs-search-data'   # still there
 
 # 2. the files of the new release, as in the normal case
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.1/deploy/compose.example.yml -o compose.yml
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.0/deploy/env.example -o env.example
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.1/deploy/env.example -o env.example
 
 # 3. one init run: it keeps the name, pins the old volume names and keeps 8080
 docker run --rm -it --network host \
@@ -205,7 +213,7 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:1.1.0 init
+  ghcr.io/papoosoftware/myrocketsearch:1.1.1 init
 
 # 4. the new variables are in .env; set MRS_VERSION to the new tag
 grep -E 'COMPOSE_PROJECT_NAME|RCSEARCH_HOST_PORT|RCSEARCH_(OPENSEARCH|SEARCH)_VOLUME' .env

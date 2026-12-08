@@ -60,6 +60,10 @@ export type ExtractRefusal =
  */
 export const REFUSAL_BY_CODE: Readonly<Record<number, ExtractRefusal>> = {
   1001: "unreadable", // parsing
+  // ocr: text recognition gave up on the image, e.g. a photo that needs more
+  // image memory than the extractor's security limits allow (1.1.1). The same
+  // bytes fail the same way on every run.
+  1002: "unreadable",
   1003: "invalid", // validation
   1010: "unsupported-format",
   1013: "no-transcription",
