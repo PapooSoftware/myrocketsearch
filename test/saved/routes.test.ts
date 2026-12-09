@@ -13,7 +13,9 @@ import { describe, expect, it } from "vitest";
 import { AuthService, type FetchLike } from "../../src/auth/user.ts";
 import { memorySavedStore, type SavedScope, type SavedStore } from "../../src/saved/store.ts";
 import { registerSavedRoutes } from "../../src/saved/routes.ts";
+import { memoryPendingAgents, type PendingAgents } from "../../src/saved/pending.ts";
 import type { CountClient } from "../../src/saved/counts.ts";
+import type { MessageSource } from "../../src/search/context.ts";
 
 const authFetch: FetchLike = async (_url, init) => {
   const token = (init?.headers ?? {})["X-Auth-Token"];
@@ -37,6 +39,12 @@ interface BuildExtra {
   report?: (message: string, error: unknown) => void;
   /** The person's rooms; changeable for the permission withdrawal in the cache window. */
   rooms?: () => Set<string>;
+  /** The slot of the last agent run (2.0.0 point 1). */
+  pending?: PendingAgents;
+  /** The message store the check on open asks; without it no answer is delivered. */
+  messages?: MessageSource;
+  /** The period after which a history is dropped; absent means "keep". */
+  agentRetentionDays?: () => number;
 }
 
 function build(store: SavedStore = memorySavedStore(), extra: BuildExtra = {}) {
@@ -53,6 +61,9 @@ function build(store: SavedStore = memorySavedStore(), extra: BuildExtra = {}) {
     ...(extra.counts !== undefined ? { counts: { client: extra.counts, alias: "rcsearch-test" } } : {}),
     ...(extra.now !== undefined ? { now: extra.now } : {}),
     ...(extra.report !== undefined ? { report: extra.report } : {}),
+    ...(extra.pending !== undefined ? { pending: extra.pending } : {}),
+    ...(extra.messages !== undefined ? { messages: extra.messages } : {}),
+    ...(extra.agentRetentionDays !== undefined ? { agentRetentionDays: extra.agentRetentionDays } : {}),
   });
   return app;
 }
@@ -177,6 +188,402 @@ describe("POST /api/saved", () => {
   });
 });
 
+/* --------------------------------- the last agent run and the click (2.0.0) */
+
+/** The history the agent panel would show after a run. */
+const run = {
+  question: "How high was the invoice?",
+  answer: "120 euros [1].",
+  citations: [{ n: 1, id: "mrs-message-1", author: "Test person", room: "mrs-channel" }],
+};
+
+/** Clock of the cases: the click stamps the history, not the run. */
+const clock = (): number => Date.parse("2026-12-09T10:00:00.000Z");
+
+/* --------------------------------- retention of the agent history (2.0.0) */
+
+/** An entry with a history of a certain age; `at` is the stored moment. */
+function withHistory(store: SavedStore, at: string): string {
+  const entry = store.save("u-one", state);
+  store.attachAgent("u-one", state, { ...run, at });
+  return entry.id;
+}
+
+describe("retention of the agent history", () => {
+  it("hides a history past its period in the list and on open", async () => {
+    const store = memorySavedStore();
+    const id = withHistory(store, "2026-10-01T00:00:00.000Z");
+    const app = build(store, { now: clock, agentRetentionDays: () => 30 });
+    const listed = (await app.inject({ method: "GET", url: "/rc-search/api/saved", headers: headers("one") })).json() as {
+      entries: Array<{ agent?: unknown }>;
+    };
+    expect(listed.entries[0]?.agent, "the list promises no answer").toBeUndefined();
+    const detail = (await app.inject({ method: "GET", url: `/rc-search/api/saved/${id}`, headers: headers("one") })).json() as {
+      entry: { agent?: unknown; q: string };
+    };
+    expect(detail.entry.agent, "and the entry delivers none").toBeUndefined();
+    // The search itself stays: the period concerns the history only.
+    expect(detail.entry.q).toBe("Invoice");
+    await app.close();
+  });
+
+  it("delivers a history inside its period", async () => {
+    const store = memorySavedStore();
+    const id = withHistory(store, "2026-11-15T00:00:00.000Z");
+    const app = build(store, {
+      now: clock,
+      agentRetentionDays: () => 30,
+      // The source must still be readable, otherwise the text stays withheld
+      // (2.0.0 point 3) — that is checked in its own block.
+      messages: messageStock([{ id: "mrs-message-1", rid: "r1" }]),
+    });
+    const listed = (await app.inject({ method: "GET", url: "/rc-search/api/saved", headers: headers("one") })).json() as {
+      entries: Array<{ agent?: { question: string } }>;
+    };
+    expect(listed.entries[0]?.agent?.question).toBe(run.question);
+    const detail = (await app.inject({ method: "GET", url: `/rc-search/api/saved/${id}`, headers: headers("one") })).json() as {
+      entry: { agent?: { answer?: string } };
+    };
+    expect(detail.entry.agent?.answer).toBe(run.answer);
+    await app.close();
+  });
+
+  it("reads the period on every request instead of once", async () => {
+    const store = memorySavedStore();
+    withHistory(store, "2026-10-01T00:00:00.000Z");
+    let days = 30;
+    const app = build(store, { now: clock, agentRetentionDays: () => days });
+    const before = (await app.inject({ method: "GET", url: "/rc-search/api/saved", headers: headers("one") })).json() as {
+      entries: Array<{ agent?: unknown }>;
+    };
+    expect(before.entries[0]?.agent).toBeUndefined();
+    days = 0;
+    const after = (await app.inject({ method: "GET", url: "/rc-search/api/saved", headers: headers("one") })).json() as {
+      entries: Array<{ agent?: unknown }>;
+    };
+    expect(after.entries[0]?.agent, "0 lifts the period at once").toBeDefined();
+    await app.close();
+  });
+
+  it("keeps every history while no period is configured", async () => {
+    const store = memorySavedStore();
+    withHistory(store, "2020-01-01T00:00:00.000Z");
+    const app = build(store, { now: clock });
+    const listed = (await app.inject({ method: "GET", url: "/rc-search/api/saved", headers: headers("one") })).json() as {
+      entries: Array<{ agent?: unknown }>;
+    };
+    expect(listed.entries[0]?.agent).toBeDefined();
+    await app.close();
+  });
+});
+
+/* ------------------------------- the sources checked on open (2.0.0 point 3) */
+
+/** A message store with a fixed stock; what is not in it is gone. */
+function messageStock(stock: Array<{ id: string; rid: string }>): MessageSource {
+  return {
+    findMessage: async (id) => {
+      const found = stock.find((message) => message.id === id);
+      if (found === undefined) return undefined;
+      return { id: found.id, rid: found.rid, ts: "2026-12-01T10:00:00.000Z", text: "Text", author: { username: "mira" } };
+    },
+    neighbours: async () => ({ before: [], after: [] }),
+  };
+}
+
+/** An entry whose answer cites two messages. */
+function withTwoSources(store: SavedStore): string {
+  const entry = store.save("u-one", state);
+  store.attachAgent("u-one", state, {
+    question: run.question,
+    answer: "The invoice was 120 euros [1], the reminder 80 [2].",
+    citations: [
+      { n: 1, id: "mrs-message-1", room: "mrs-channel" },
+      { n: 2, id: "mrs-message-2", room: "mrs-channel" },
+    ],
+    at: "2026-12-08T10:00:00.000Z",
+  });
+  return entry.id;
+}
+
+interface DetailBody {
+  entry: { agent?: { question: string; answer?: string; citations: unknown[]; sourcesUnavailable?: true } };
+}
+
+describe("check of the sources on open", () => {
+  it("delivers the answer while every source is readable", async () => {
+    const store = memorySavedStore();
+    const id = withTwoSources(store);
+    const app = build(store, {
+      now: clock,
+      messages: messageStock([
+        { id: "mrs-message-1", rid: "r1" },
+        { id: "mrs-message-2", rid: "r1" },
+      ]),
+    });
+    const body = (await app.inject({ method: "GET", url: `/rc-search/api/saved/${id}`, headers: headers("one") })).json() as DetailBody;
+    expect(body.entry.agent?.answer).toContain("120 euros");
+    expect(body.entry.agent?.citations).toHaveLength(2);
+    expect(body.entry.agent?.sourcesUnavailable).toBeUndefined();
+    await app.close();
+  });
+
+  it("withholds the text when a cited message is gone", async () => {
+    const store = memorySavedStore();
+    const id = withTwoSources(store);
+    const app = build(store, {
+      now: clock,
+      messages: messageStock([{ id: "mrs-message-1", rid: "r1" }]),
+    });
+    const body = (await app.inject({ method: "GET", url: `/rc-search/api/saved/${id}`, headers: headers("one") })).json() as DetailBody;
+    // The text may repeat what the vanished message said: it stays in the store
+    // but is not delivered.
+    expect(body.entry.agent?.answer).toBeUndefined();
+    expect(body.entry.agent?.sourcesUnavailable).toBe(true);
+    // The question stays, and the source that is still readable stays as well.
+    expect(body.entry.agent?.question).toBe(run.question);
+    expect(body.entry.agent?.citations).toEqual([{ n: 1, id: "mrs-message-1", room: "mrs-channel" }]);
+    await app.close();
+  });
+
+  it("withholds the text when the room is no longer readable", async () => {
+    const store = memorySavedStore();
+    const id = withTwoSources(store);
+    // Both messages exist, but one hangs in a room the person is not subscribed
+    // to any more — the withdrawn right or the removed DM participant.
+    const app = build(store, {
+      now: clock,
+      messages: messageStock([
+        { id: "mrs-message-1", rid: "r1" },
+        { id: "mrs-message-2", rid: "r-foreign" },
+      ]),
+    });
+    const body = (await app.inject({ method: "GET", url: `/rc-search/api/saved/${id}`, headers: headers("one") })).json() as DetailBody;
+    expect(body.entry.agent?.answer).toBeUndefined();
+    expect(body.entry.agent?.sourcesUnavailable).toBe(true);
+    expect(body.entry.agent?.citations).toEqual([{ n: 1, id: "mrs-message-1", room: "mrs-channel" }]);
+    await app.close();
+  });
+
+  it("withholds the text when no check is possible at all", async () => {
+    const store = memorySavedStore();
+    const id = withTwoSources(store);
+    // Without a message source nothing can be proven, so nothing is delivered.
+    const app = build(store, { now: clock, messages: undefined });
+    const body = (await app.inject({ method: "GET", url: `/rc-search/api/saved/${id}`, headers: headers("one") })).json() as DetailBody;
+    expect(body.entry.agent?.answer).toBeUndefined();
+    expect(body.entry.agent?.sourcesUnavailable).toBe(true);
+    await app.close();
+  });
+
+  it("asks no source store for a history that is past its period", async () => {
+    const store = memorySavedStore();
+    const asked: string[] = [];
+    withHistory(store, "2026-10-01T00:00:00.000Z");
+    const app = build(store, {
+      now: clock,
+      agentRetentionDays: () => 30,
+      messages: {
+        findMessage: async (id) => {
+          asked.push(id);
+          return { id, rid: "r1", ts: "2026-12-01T10:00:00.000Z", text: "Text", author: { username: "mira" } };
+        },
+        neighbours: async () => ({ before: [], after: [] }),
+      },
+    });
+    await app.inject({ method: "GET", url: "/rc-search/api/saved", headers: headers("one") });
+    const listed = (await app.inject({ method: "GET", url: "/rc-search/api/saved", headers: headers("one") })).json() as {
+      entries: Array<{ id: string }>;
+    };
+    await app.inject({ method: "GET", url: `/rc-search/api/saved/${listed.entries[0]!.id}`, headers: headers("one") });
+    // A history that is gone needs no check: the period decides before the
+    // sources are asked.
+    expect(asked).toEqual([]);
+    await app.close();
+  });
+
+  it("keeps the run when the write fails so that a retry can save it", async () => {
+    const inner = memorySavedStore();
+    const failing: SavedStore = {
+      list: (userId, limit) => inner.list(userId, limit),
+      get: (userId, id) => inner.get(userId, id),
+      save: (userId, scope) => inner.save(userId, scope),
+      attachAgent: () => {
+        throw new Error("database is locked");
+      },
+      markSeen: (userId, id) => inner.markSeen(userId, id),
+      remove: (userId, id) => inner.remove(userId, id),
+      clearAgent: (userId, id) => inner.clearAgent(userId, id),
+      clear: (userId) => inner.clear(userId),
+      sweepAgents: (days, now) => inner.sweepAgents(days, now),
+      close: () => inner.close(),
+    };
+    const pending = memoryPendingAgents();
+    pending.put("u-one", state, run);
+    const app = build(failing, { pending, now: clock });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/saved",
+      headers: headers("one"),
+      payload: { state, agent: true },
+    });
+    expect(response.statusCode, "the write failed").toBe(500);
+    expect(pending.take("u-one", state), "the run is back in the slot").toEqual(run);
+    await app.close();
+  });
+
+  it("withholds the text of an answer that names no source", async () => {
+    const store = memorySavedStore();
+    const entry = store.save("u-one", state);
+    // A history without a citation cannot be checked — the text could repeat a
+    // message nobody can look up any more (2.0.0 point 3).
+    store.attachAgent("u-one", state, {
+      question: "What is the channel called?",
+      answer: "The channel is called test-channel.",
+      citations: [],
+      at: "2026-12-08T10:00:00.000Z",
+    });
+    const app = build(store, { now: clock, messages: messageStock([{ id: "mrs-message-1", rid: "r1" }]) });
+    const body = (await app.inject({ method: "GET", url: `/rc-search/api/saved/${entry.id}`, headers: headers("one") })).json() as DetailBody;
+    expect(body.entry.agent?.answer).toBeUndefined();
+    expect(body.entry.agent?.sourcesUnavailable).toBe(true);
+    await app.close();
+  });
+
+  it("reports a failing source store instead of only withholding", async () => {
+    const store = memorySavedStore();
+    const id = withTwoSources(store);
+    const reported: string[] = [];
+    const app = build(store, {
+      now: clock,
+      report: (message) => reported.push(message),
+      messages: {
+        findMessage: async () => {
+          throw new Error("index not reachable");
+        },
+        neighbours: async () => ({ before: [], after: [] }),
+      },
+    });
+    await app.inject({ method: "GET", url: `/rc-search/api/saved/${id}`, headers: headers("one") });
+    // The person sees the notice either way; the operation has to see the cause.
+    expect(reported, "one report per request, not one per source").toHaveLength(1);
+    await app.close();
+  });
+
+  it("asks the source store once per message, not once per citation", async () => {
+    const store = memorySavedStore();
+    const entry = store.save("u-one", state);
+    store.attachAgent("u-one", state, {
+      question: run.question,
+      answer: "The same source twice [1] and once more [2].",
+      citations: [
+        { n: 1, id: "mrs-message-1" },
+        { n: 2, id: "mrs-message-1" },
+        { n: 3, id: "mrs-message-1" },
+      ],
+      at: "2026-12-08T10:00:00.000Z",
+    });
+    const asked: string[] = [];
+    const app = build(store, {
+      now: clock,
+      messages: {
+        findMessage: async (id) => {
+          asked.push(id);
+          return { id, rid: "r1", ts: "2026-12-01T10:00:00.000Z", text: "Text", author: { username: "mira" } };
+        },
+        neighbours: async () => ({ before: [], after: [] }),
+      },
+    });
+    const body = (await app.inject({ method: "GET", url: `/rc-search/api/saved/${entry.id}`, headers: headers("one") })).json() as DetailBody;
+    expect(asked, "the same id is looked up once").toEqual(["mrs-message-1"]);
+    expect(body.entry.agent?.answer, "all three citations point at a readable message").toContain("same source twice");
+    await app.close();
+  });
+
+});
+
+describe("POST /api/saved with the agent slot", () => {
+  it("moves the waiting run into the entry when the click asks for it", async () => {
+    const store = memorySavedStore();
+    const pending = memoryPendingAgents();
+    pending.put("u-one", state, run);
+    const app = build(store, { pending, now: clock });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/saved",
+      headers: headers("one"),
+      payload: { state, agent: true },
+    });
+    expect(response.statusCode, "the click is accepted").toBe(200);
+    const entries = (await app.inject({ method: "GET", url: "/rc-search/api/saved", headers: headers("one") })).json() as {
+      entries: Array<{ id: string; agent?: { question: string; at: string } }>;
+    };
+    expect(entries.entries, "one entry").toHaveLength(1);
+    // The list carries the question as the mark; the period starts with the click.
+    expect(entries.entries[0]?.agent).toEqual({ question: run.question, at: "2026-12-09T10:00:00.000Z" });
+    // And the slot is consumed: a second click does not attach it again.
+    expect(pending.take("u-one", state), "the slot is empty afterwards").toBeUndefined();
+    await app.close();
+  });
+
+  it("leaves the run waiting when the click does not ask for it", async () => {
+    const pending = memoryPendingAgents();
+    pending.put("u-one", state, run);
+    const app = build(memorySavedStore(), { pending, now: clock });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/saved",
+      headers: headers("one"),
+      payload: { state },
+    });
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as { entry: { agent?: unknown } };
+    expect(body.entry.agent, "the entry carries no history").toBeUndefined();
+    expect(pending.take("u-one", state), "the run is still waiting").toEqual(run);
+    await app.close();
+  });
+
+  it("stores the search alone when no run is waiting", async () => {
+    const app = build(memorySavedStore(), { pending: memoryPendingAgents(), now: clock });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/saved",
+      headers: headers("one"),
+      payload: { state, agent: true },
+    });
+    expect(response.statusCode, "nothing to attach is no error").toBe(200);
+    expect((response.json() as { entry: { agent?: unknown } }).entry.agent).toBeUndefined();
+    await app.close();
+  });
+
+  it("takes the run of another scope into no entry", async () => {
+    const pending = memoryPendingAgents();
+    pending.put("u-one", { ...state, q: "Cancellation" }, run);
+    const app = build(memorySavedStore(), { pending, now: clock });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/saved",
+      headers: headers("one"),
+      payload: { state, agent: true },
+    });
+    expect((response.json() as { entry: { agent?: unknown } }).entry.agent, "the question belongs elsewhere").toBeUndefined();
+    expect(pending.take("u-one", { ...state, q: "Cancellation" }), "and stays in its own scope").toEqual(run);
+    await app.close();
+  });
+
+  it("rejects a flag that is not a boolean with 400", async () => {
+    const app = build(memorySavedStore(), { pending: memoryPendingAgents(), now: clock });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/saved",
+      headers: headers("one"),
+      payload: { state, agent: "yes" },
+    });
+    expect(response.statusCode).toBe(400);
+    await app.close();
+  });
+});
+
 describe("DELETE /api/saved/:id", () => {
   it("deletes one's own entry", async () => {
     const app = build();
@@ -286,7 +693,8 @@ describe("DELETE /api/saved/:id/agent", () => {
 describe("GET /api/saved/:id", () => {
   it("returns the complete entry including the history", async () => {
     const store = memorySavedStore();
-    const app = build(store);
+    // A readable source: without one the text stays withheld (2.0.0 point 3).
+    const app = build(store, { messages: messageStock([{ id: "mrs-message-1", rid: "r1" }]) });
     const saved = store.save("u-one", {
       q: "Invoice",
       rooms: [],

@@ -23,6 +23,7 @@ import type { AuthService } from "../auth/user.ts";
 import type { StateStore } from "../config/store.ts";
 import { ERROR_CODES, HttpError } from "../http/errors.ts";
 import { perKeyLimiter } from "../http/limiter.ts";
+import { bodyOf, bodyOnly, FILTER_BODY_LIMIT } from "../http/params.ts";
 import { getContext, type MessageSource } from "./context.ts";
 import { EXPORT_FORMATS, EXPORT_MAX_ROWS, startExport, type ExportFormat, type ExportLanguage } from "./export.ts";
 import { HAS_VALUES, MAX_FILTER_VALUE_LENGTH, parseQuery } from "./parse.ts";
@@ -308,7 +309,7 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
     ...(options.names !== undefined ? { names: options.names } : {}),
   });
 
-  app.get(`${options.basePath}/api/search`, async (request, reply) => {
+  app.post(`${options.basePath}/api/search`, { bodyLimit: FILTER_BODY_LIMIT }, async (request, reply) => {
     // The limit for rejected logins sits in AuthService and thus applies on
     // every route: request.ip names the connection.
     const user = await options.auth.resolveUser(request.headers, request.ip);
@@ -317,7 +318,7 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
     if (!allowSearch(user.userId)) {
       throw new HttpError(429, "Too many search requests; please wait a moment.", ERROR_CODES.rateLimited);
     }
-    const searchRequest = parseSearchRequest(request.query as Record<string, unknown>);
+    const searchRequest = parseSearchRequest(bodyOf(request.body));
     const response = await performSearch(searchDeps(), { user, request: searchRequest });
     // Personal as the export: the room of a hit is named with the counterpart of
     // the requesting person, so a shared cache must not reuse the answer.
@@ -325,7 +326,11 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
     return response;
   });
 
-  app.get(`${options.basePath}/api/search/export`, async (request, reply) => {
+  app.get(`${options.basePath}/api/search`, async () => {
+    throw bodyOnly();
+  });
+
+  app.post(`${options.basePath}/api/search/export`, { bodyLimit: FILTER_BODY_LIMIT }, async (request, reply) => {
     const user = await options.auth.resolveUser(request.headers, request.ip);
     // An export is up to ten calls on the index, but for this limit ONE
     // request: otherwise it would be the most convenient way to get around it.
@@ -338,7 +343,7 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
     if (!allowExport(user.userId)) {
       throw new HttpError(429, "Too many exports; please wait a moment.", ERROR_CODES.rateLimited);
     }
-    const { format, language, request: searchRequest } = parseExportRequest(request.query as Record<string, unknown>);
+    const { format, language, request: searchRequest } = parseExportRequest(bodyOf(request.body));
     // The first page lies ready on return (`startExport`): an outage of the
     // index thus becomes a 503 and not half a file.
     const exported = await startExport(searchDeps(), { user, request: searchRequest, format, language });
@@ -352,14 +357,18 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
     return reply.send(Readable.from(exported.chunks));
   });
 
-  app.get(`${options.basePath}/api/search/suggest`, async (request, reply) => {
+  app.get(`${options.basePath}/api/search/export`, async () => {
+    throw bodyOnly();
+  });
+
+  app.post(`${options.basePath}/api/search/suggest`, { bodyLimit: FILTER_BODY_LIMIT }, async (request, reply) => {
     const user = await options.auth.resolveUser(request.headers, request.ip);
     // Every keystroke fires two queries; without a limit that is an amplifier
     // that every logged-in person can operate without limit.
     if (!allowSuggest(user.userId)) {
       throw new HttpError(429, "Too many suggestion requests; please wait a moment.", ERROR_CODES.rateLimited);
     }
-    const suggestRequest = parseSuggestRequest(request.query as Record<string, unknown>);
+    const suggestRequest = parseSuggestRequest(bodyOf(request.body));
     const response = await suggestTerms(
       {
         client: options.client,
@@ -374,6 +383,10 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
     return response;
   });
 
+  app.get(`${options.basePath}/api/search/suggest`, async () => {
+    throw bodyOnly();
+  });
+
   app.get(`${options.basePath}/api/status`, async (request) => {
     await options.auth.resolveUser(request.headers, request.ip);
     if (!options.state) throw new HttpError(503, "The status is not available in this role.", ERROR_CODES.roleUnavailable);
@@ -385,11 +398,11 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
     });
   });
 
-  app.get(`${options.basePath}/api/context/:messageId`, async (request, reply) => {
+  app.post(`${options.basePath}/api/context/:messageId`, { bodyLimit: FILTER_BODY_LIMIT }, async (request, reply) => {
     const user = await options.auth.resolveUser(request.headers, request.ip);
     const { messageId } = request.params as { messageId: string };
     if (messageId.length === 0) throw new HttpError(400, "messageId is invalid.", ERROR_CODES.invalidField);
-    const query = request.query as Record<string, unknown>;
+    const query = bodyOf(request.body);
     if (!options.messages) throw new HttpError(503, "The context is not available in this role.", ERROR_CODES.roleUnavailable);
     // The search words come from the same search line as the hit list: the
     // browser should highlight the term in the context rows without
@@ -409,5 +422,9 @@ export function registerSearchRoutes(app: FastifyInstance, options: SearchRoutes
     // The history of a room the person is a member of: personal like the list.
     void reply.header("cache-control", "no-store");
     return { ...context, terms };
+  });
+
+  app.get(`${options.basePath}/api/context/:messageId`, async () => {
+    throw bodyOnly();
   });
 }

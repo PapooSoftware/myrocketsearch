@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import type { AuthService, UserContext } from "../auth/user.ts";
 import { SUBSCRIPTION_COLLECTION } from "../auth/user.ts";
 import { ERROR_CODES, HttpError } from "../http/errors.ts";
-import { countParam, MAX_OFFSET } from "../http/params.ts";
+import { bodyOf, bodyOnly, countParam, FILTER_BODY_LIMIT, MAX_OFFSET } from "../http/params.ts";
 // The same escaping as in the room list; a copy would be a second place to
 // harden.
 import { escapeRegExp } from "../rooms/routes.ts";
@@ -289,11 +289,11 @@ function badRequest(message: string): HttpError {
 export function registerUserRoutes(app: FastifyInstance, options: UserRoutesOptions): void {
   const allow = perKeyLimiter(RATE_MAX, RATE_WINDOW_MS);
 
-  app.get(`${options.basePath}/api/users/suggest`, async (request, reply) => {
+  app.post(`${options.basePath}/api/users/suggest`, { bodyLimit: FILTER_BODY_LIMIT }, async (request, reply) => {
     const user = await options.auth.resolveUser(request.headers, request.ip);
     if (!options.users) throw new HttpError(503, "Person suggestions are not available in this role.", ERROR_CODES.roleUnavailable);
 
-    const query = request.query as Record<string, unknown>;
+    const query = bodyOf(request.body);
     const known = new Set(["q", "limit", "offset"]);
     const unknown = Object.keys(query).filter((key) => !known.has(key));
     if (unknown.length > 0) throw badRequest(`Unknown parameters: ${unknown.join(", ")}.`);
@@ -325,5 +325,9 @@ export function registerUserRoutes(app: FastifyInstance, options: UserRoutesOpti
       return { users, next: offset + limit };
     }
     return { users };
+  });
+
+  app.get(`${options.basePath}/api/users/suggest`, async () => {
+    throw bodyOnly();
   });
 }

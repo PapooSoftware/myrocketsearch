@@ -278,6 +278,65 @@ Prometheus fetches the metrics directly from the service on the internal network
 (`http://rc-search:8080` in the compose network). The path does not belong on the
 internet: the snippets in `deploy/proxy/*.md` refuse it.
 
+### Retention of the service logs
+
+Docker's `json-file` driver writes a container's standard output into a file that
+grows until the disk is full — without options it never rotates. Both compose
+templates (`deploy/compose.example.yml`, `deploy/smoke/compose.yml`) therefore set
+a rotation on **every** service, shared through one anchor:
+
+| Option | Value | Meaning |
+|---|---|---|
+| `max-size` | `10m` | a file is rotated once it reaches 10 MB |
+| `max-file` | `10` | at most 10 files are kept; the oldest is deleted |
+
+**Docker rotates by size, not by time.** The driver has no "keep 14 days" option,
+so the period follows the volume, not the calendar:
+
+```
+days ≈ (max-size × max-file) / (MB written per day)
+```
+
+Measured on the first production installation (08.12.2026): `rc-search` wrote about
+**6.7 MB per day** — one access line per request, and the agent's status lines. The
+indexer writes far less (measured in the same place). With 10 × 10 MB = 100 MB the
+search service's log therefore covers about two weeks:
+
+```
+100 MB / 6.7 MB per day ≈ 15 days
+```
+
+That is the bound the data protection review asks for: the access log holds
+addresses, paths and durations per request — and the authors of hit messages even
+without `privacy.logQueries` (see [security.md](security.md)).
+
+**The bound is a disk-space limit, not a retention period.** It cuts both ways: a
+service that writes much less than 6.7 MB per day keeps its files longer than two
+weeks, and a service that writes more keeps them for less. `rc-search` is the one
+that was measured; OpenSearch and Rocket.Chat come with the installation and can
+well write more, so their files may turn over faster than two weeks — the cap is
+what protects the disk, and it is not a guarantee of a period. The start-up
+service `analyzer-resources` (and, in the fresh test stack, `rc-search-setup` and
+`mongo-keyfile`) writes a few lines per run and is never rotated in practice.
+
+For accountability this matters: size-based rotation means request volume can
+push older access lines out before their time. Whoever needs an exact time-based
+limit moves the logs to journald instead — a host-level setting, not implemented
+here: `logging.driver: journald` in the compose file and `MaxRetentionSec=14d` in
+`journald.conf`. journald rotates by time and applies the limit to every service at
+once; the price is a second configuration place outside the compose file, and
+`docker compose logs` shows nothing for those services any more.
+
+The `logging` block is part of the container configuration, so it takes effect
+when a container is recreated — `docker compose up -d` does that after an update
+(see [upgrade.md](upgrade.md)), a plain `docker compose restart` does not.
+
+`docker logs` and `docker compose logs` read **all** the files the rotation keeps,
+not only the one being written (measured on Docker 29.10.1: a probe container with
+`max-size: 4k` and `max-file: 5` answered `docker logs` with 224 of its 4000 lines,
+starting at line 3777). Rotating therefore deletes the oldest file, and the cap
+bounds what can still be read: the history ends where the oldest kept file begins.
+
 ## Backups
 
 | What | Where | Why |

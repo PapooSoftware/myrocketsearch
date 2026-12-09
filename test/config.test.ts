@@ -83,6 +83,18 @@ describe("loadSettings", () => {
     expect(() => loadSettings({}, store)).toThrow(/unknown key/i);
   });
 
+  it("a key the schema retired does not stop the start (2.0.0)", () => {
+    // privacy.auditRetentionDays pretended an audit log that the service never
+    // wrote; it is gone from the schema. An installation that stored it has to
+    // come up anyway — the alternative is a service that refuses to start after
+    // an update and can only be repaired in SQLite.
+    expect(SETTINGS_BY_KEY.has("privacy.auditRetentionDays")).toBe(false);
+    const store = new MemoryStore();
+    store.set("privacy.auditRetentionDays", "30");
+    store.set("mongo.db", "rocketchat");
+    expect(loadSettings({}, store).mongo.db).toBe("rocketchat");
+  });
+
   it("an invalid value is rejected with the key name", () => {
     expect(() => loadSettings({ RCSEARCH_INDEX_BATCH_SIZE: "many" }, new MemoryStore())).toThrow(
       /index.batchSize/,
@@ -324,10 +336,21 @@ describe("settings for interface, filters, agent and privacy", () => {
     expect(settings.filters.agePresets).toEqual([0, 7, 30, 365]);
     expect(settings.agent.enabled).toBe(false);
     expect(settings.agent.maxSteps).toBe(6);
+    expect(settings.agent.maxRunSeconds, "the released total time of a run").toBe(90);
     expect(settings.agent.roomTypes).toEqual(["c", "p"]);
     expect(settings.privacy.logQueries).toBe(false);
-    expect(settings.privacy.auditRetentionDays).toBe(30);
+    // A saved search loses its agent history after 30 days (2.0.0 point 2);
+    // 0 lifts the period.
+    expect(settings.saved.agentRetentionDays).toBe(30);
     expect(settings.search.facets).toBe(true);
+  });
+
+  it("takes the retention of saved agent histories from the environment", () => {
+    expect(loadSettings({ RCSEARCH_SAVED_AGENT_RETENTION_DAYS: "7" }, new MemoryStore()).saved.agentRetentionDays).toBe(7);
+    expect(loadSettings({ RCSEARCH_SAVED_AGENT_RETENTION_DAYS: "0" }, new MemoryStore()).saved.agentRetentionDays).toBe(0);
+    expect(() => loadSettings({ RCSEARCH_SAVED_AGENT_RETENTION_DAYS: "-1" }, new MemoryStore())).toThrow(
+      /saved\.agentRetentionDays/,
+    );
   });
 
   it("takes the interface language from RCSEARCH_UI_LANGUAGE (K-107)", () => {

@@ -119,8 +119,11 @@ post() { # post <text> -> message in the test channel
     node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);process.stdout.write(j.message._id)})'
 }
 
-search_count() { # search_count <query-string> -> number of hits
-  curl -fsS -H "X-User-Id: $USER_ID" -H "X-Auth-Token: $USER_TOKEN" "$SEARCH/api/search?$1" |
+search_count() { # search_count <query-string json> -> number of hits
+  # Since 2.0.0 the filters travel in a POST body; a GET answers 405 (no search
+  # term in an address, DSFA review).
+  curl -fsS -X POST -H "content-type: application/json" -H "X-User-Id: $USER_ID" -H "X-Auth-Token: $USER_TOKEN" \
+    -d "$1" "$SEARCH/api/search" |
     node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);process.stdout.write(String(j.total ?? j.hits?.total ?? "?"))})'
 }
 
@@ -335,10 +338,10 @@ cmd_verify() {
   echo "Channel $CHANNEL: $CHANNEL_ID"
 
   local total in_room old only_attachment
-  total="$(search_count "q=Invoice")"
-  in_room="$(search_count "q=Invoice&rooms=$CHANNEL_ID")"
-  old="$(search_count "q=Invoice&before=2020-01-01")"
-  only_attachment="$(search_count "q=Invoice&has=file")"
+  total="$(search_count '{"q":"Invoice"}')"
+  in_room="$(search_count "{\"q\":\"Invoice\",\"rooms\":\"$CHANNEL_ID\"}")"
+  old="$(search_count '{"q":"Invoice","before":"2020-01-01"}')"
+  only_attachment="$(search_count '{"q":"Invoice","has":"file"}')"
   echo "q=Invoice                        -> $total hits"
   echo "q=Invoice&rooms=<channel>        -> $in_room hits"
   echo "q=Invoice&before=2020-01-01      -> $old hits"
@@ -362,7 +365,7 @@ cmd_verify() {
   echo "ok: the indexer hangs on the change stream (after ${waited_stream}s)"
   post "Invoice December: the change stream has seen this message." >/dev/null
   while :; do
-    after_count="$(search_count "q=Invoice&rooms=$CHANNEL_ID")"
+    after_count="$(search_count "{\"q\":\"Invoice\",\"rooms\":\"$CHANNEL_ID\"}")"
     [ "$after_count" -gt "$before_count" ] && break
     [ "$waited" -ge 45 ] && die "new message not in the index after 45 s (still $after_count hits)"
     sleep 3; waited=$((waited + 3))

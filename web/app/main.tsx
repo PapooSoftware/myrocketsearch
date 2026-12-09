@@ -17,6 +17,7 @@ import "./style.css";
 import { App } from "./app.tsx";
 import { createApi, type Tokens } from "./api.ts";
 import { showBootNotice, sessionCheck, startOutcome } from "./gate.ts";
+import { giveHandoff, writeCarried } from "../history-state.ts";
 import { createTranslator } from "./i18n.ts";
 import { applyLoaderMessage, postNeedSession } from "./session-renew.ts";
 import { followParentTheme } from "./theme.ts";
@@ -80,17 +81,20 @@ function listenForFrameMessages(): void {
     if (data.type === "rc-search:state") {
       if (typeof data.search !== "string") return;
       if (typeof data.generation === "number") generation = data.generation;
-      // Also pull the own address along: otherwise a reload of the frame
-      // shows the previous state. The display mode stays standing — it belongs
-      // to the frame, not to the search state.
+      // The state goes into the frame's own history entry, never into its
+      // address (2.0.0 — an address is requested and logged). The display keys
+      // stay standing: they belong to the frame, not to the search.
       const params = new URLSearchParams(data.search);
       const current = new URLSearchParams(window.location.search);
-      for (const key of ["embed", "view"]) {
+      for (const key of ["embed", "view", "back"]) {
         const value = current.get(key);
         if (value !== null) params.set(key, value);
       }
-      const query = params.toString();
-      window.history.replaceState(null, "", `${window.location.pathname}${query.length > 0 ? `?${query}` : ""}`);
+      writeCarried(window.history, window.location, params.toString(), false, ["embed", "view", "back"]);
+      // The message can arrive before the app hangs its listener (measured
+      // 09.12.2026, the same trap as with the focus message): it is noted down
+      // and picked up when the listener attaches.
+      (window as unknown as { __rcsApplyPending?: string }).__rcsApplyPending = data.search;
       window.dispatchEvent(new CustomEvent("rc-search:apply", { detail: { search: data.search } }));
     }
   });
@@ -145,6 +149,11 @@ void (async () => {
     sessionCheck(() => api.session()),
   );
   if (outcome.kind === "redirect") {
+    // The state crosses the document change in the tab, not in the address
+    // (2.0.0). An empty state must NOT clear a handoff that the loader wrote one
+    // navigation earlier (standalone jump): the address no longer carries the
+    // search, so this value is empty on every redirect of this kind.
+    if (outcome.search.length > 0) giveHandoff(window.sessionStorage, outcome.search);
     window.location.replace(outcome.url);
     return;
   }

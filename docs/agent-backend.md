@@ -158,24 +158,36 @@ Body:
   (`agent.defaultProvider` or the default profile). The body does not choose a
   profile: otherwise a modified client could send content to a profile marked
   external without the interface ever showing an external note.
-- At most one request runs per person; a second answers 429.
+- At most one request runs per person; a second answers 429. The person stays
+  "busy" until the run ends — not until a connection closes (2.0.0, section 3.1).
 
-Response: **server-sent events** (`content-type: text/event-stream`). Every event
-is named, the body is JSON:
+Response: **server-sent events** (`content-type: text/event-stream`). The header
+`x-agent-run` carries the id of the run (2.0.0, section 3.1). Every event
+is named, the body is JSON, and every frame carries its sequence number as an SSE
+`id:` line:
 
 ```
+id: 1
 event: status
 data: {"text":"Searching for “invoice 4711”: 12 hits"}
 
+id: 2
+event: links
+data: {"urls":["https://intranet.example/plan"]}
+
+id: 3
 event: text
 data: {"text":"According to the message of 28.11. "}
 
+id: 4
 event: citation
 data: {"n":1,"id":"m1a2b3","room":"Accounting","ts":"2026-11-28T10:00:00.000Z","author":"mira"}
 
+id: 5
 event: text
 data: {"text":"the invoice is paid [1]."}
 
+id: 6
 event: done
 data: {"steps":1,"delivered":12,"citations":[1]}
 ```
@@ -183,10 +195,19 @@ data: {"steps":1,"delivered":12,"citations":[1]}
 | Event | Body | Meaning |
 |---|---|---|
 | `status` | `{ text }` | what is happening (search, thread, step limit) |
-| `text` | `{ text }` | answer text; render as Markdown and sanitise |
+| `text` | `{ text }` | answer text; render as Markdown and sanitise. Clickable may be only the citation numbers and those addresses the run named in `links` — every other link renders as text, its target shown beside it (see below) |
+| `links` | `{ urls }` | addresses that stand verbatim in the text of a message delivered since the last `links` event (tool results, context block). Accumulate them; the event is an increment, not the whole set. Send it before the `text` that may use it. A run without an address sends no such event |
 | `citation` | `{ n, id, room?, ts?, author? }` | the `n`-th message delivered in this run; `id` is the message identifier for the hit list / “open in chat” |
 | `done` | `{ steps, delivered, citations, context?, inputTokens?, droppedTurns?, truncatedByLimit? }` | end; `citations` are the valid numbers in order; `context` is the number of hits that really stood as context in the prompt (absent without context); `inputTokens` is the estimated input size of the run in tokens (4 characters per token); `droppedTurns` is the number of history turns the profile's context window no longer held; `truncatedByLimit: true` says the provider cut the answer off at the output limit, so the text is there but is not the end of the answer |
 | `error` | `{ code, message }` | end with an error; `message` is written for humans |
+
+A client may only make a link clickable when its target stands in one of the
+`urls` of the run. The answer is model output derived from untrusted message
+content, and a click leaves the installation: a link the chat never carried is the
+exfiltration path of a prompt injection (data protection review, risk R5). Cite
+numbers stay clickable through `citation`. A run without a `links` event leaves
+nothing clickable — that is the safe default, not an error. A saved answer carries
+no delivered messages, so its links render as text as well.
 
 `code` in `error`:
 
@@ -194,8 +215,8 @@ data: {"steps":1,"delivered":12,"citations":[1]}
 |---|---|
 | `no_rooms` | no room of a released type; the model never sees the question — does not count as a used run |
 | `empty_answer` | the final answer had no text, also not after the second attempt: an empty round is retried once with “answer in text form”, a round the output limit ate is retried once with a larger limit. The message names the number of tool rounds, the provider's `finish_reason` and the model, and — when a limit was at work — the limit used and the token counts the provider reports. Counts as a used run |
-| `timeout` | the run's 90-second limit or the provider call's time limit |
-| `aborted` | the requesting page closed the connection |
+| `timeout` | the run's total time limit (`agent.maxRunSeconds`, default 90 s) or the provider call's time limit |
+| `aborted` | the run was stopped (`DELETE /api/agent/runs/:id`); a closed connection does not stop a run since 2.0.0 |
 | `provider_unreachable` | the provider is unreachable |
 | `provider_status` | the provider answers with an error status |
 | `provider_error` | the provider reports an error in the stream or breaks the protocol (no event stream, oversized response) |
@@ -222,8 +243,72 @@ Errors **before** the stream are ordinary HTTP responses:
 | 409 | no profile configured; profile without address/model |
 | 429 | the person's daily limit reached |
 
-If the browser closes the connection, the request is aborted at the provider too
-(`error` with `code: "aborted"` then reaches nobody).
+### 3.1 A run outlives its connection (2.0.0)
+
+In production the answer broke with `net::ERR_NETWORK_CHANGED` as soon as the
+network was gone for a moment (Wi-Fi switch, VPN, laptop wake-up). A run is
+therefore **not tied to the connection that started it**: it keeps running at the
+service, buffers its frames, and is continued by a second request.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/agent/runs/:id/events?after=<seq>` | the events after `<seq>`, then the live ones |
+| DELETE | `/api/agent/runs/:id` | ends the run at the provider (the person's stop) |
+
+- The id comes in the `x-agent-run` header of the POST answer. It is 24 random
+  bytes, base64url.
+- `after` is the last sequence number the client has seen (`id:` line of a
+  frame); `0` (or a missing value) replays the run from its first event. The
+  frames arrive with the same numbers, so the client can continue without
+  repeating or losing text.
+- **Only the owner may use the id** (same `userId`). Anyone else gets **404** —
+  the same answer as for an unknown id, so that the existence of another person's
+  run is not revealed.
+- **410** means the run is over and cannot be continued: the grace period has
+  passed, the run produced more frames than the buffer holds (a hole in the text
+  is never patched over silently), or `after` names a sequence number the run
+  never reached.
+- A resume costs no daily request: it is the same run, not a second question.
+  The model is not asked again, and the citation numbers stay those of the run.
+- The person stays "busy" (429 for a new question) while the run is alive, and is
+  free again when it ends. A lost connection does not free the person; only the
+  end of the run does — that is what the total run time
+  (`agent.maxRunSeconds`) bounds.
+- **Stop:** `DELETE` aborts the run at the provider and the person is free at
+  once. This is the only signal that ends a run early. The view sends it on stop,
+  on collapsing the panel, on Escape, when the search underneath changes and when
+  the page is left (a `fetch` with `keepalive: true` on a `DELETE` without a body;
+  a `content-type: application/json` with an empty body is refused with 400).
+- **Readers:** at most four at a time per run (the connection that started it and
+  three resumes); the next one answers **429**. Without a bound, one person could
+  open any number of resume streams on one run and hold the service up with
+  sockets they never read.
+- **Buffer:** in memory only, never on disk. Bounded to 4,000 frames (the oldest
+  fall out first) and given up at the next question or when its id is asked for
+  after the grace period of three minutes. That is the buffer only: a finished
+  answer also waits in the person's in-memory slot for **Save search** (2.0.0)
+  and reaches the saved searches only through that click — including a run whose
+  reader is already gone.
+- **One process:** the run lives in the process that started it. The delivered
+  setup runs one `rc-search` service with both roles (`RCSEARCH_ROLES=api,agent`,
+  `deploy/compose.example.yml`), so a resume reaches its run. Several api
+  processes behind a load balancer without sticky sessions would break this
+  assumption; the in-memory buffer would have to become a shared store first.
+
+A client that loses the connection therefore reports a pause, waits (1, 2, 4, 8,
+15, 15 … s, and immediately when the browser reports `online`), and continues
+with `after=<last seq>`. It gives up only when the service answers 404 or 410, or
+after 60 attempts (about fourteen minutes) with `code: "network"`.
+
+A run whose id never reached the client — the connection died before the first
+frame, so before the response head — ends with that connection: nobody could
+continue or stop it. From the first frame on it is reachable by its id.
+
+A proxy in front must not cut the stream while the run is still going: with a
+silent provider (a model that thinks for minutes) an idle limit below
+`agent.maxRunSeconds` ends the connection again and again. The delivered nginx
+example sets `proxy_read_timeout 300s` (`deploy/proxy/nginx.md`), so a longer
+`agent.maxRunSeconds` shows up as pause/resume cycles instead of a timeout error.
 
 ## 4. Tools (read-only)
 
@@ -299,7 +384,8 @@ own search only serves as a supplement.
   and tools — without a `contextWindow` the run assumes 8192 tokens. If the
   budget is tight, the oldest history turns drop out first; the tool results of
   the current run stay, because the answer depends on them; 8 MB request body for this route
-  (not for the service); 90 seconds per run; 20 seconds **without data** per
+  (not for the service); `agent.maxRunSeconds` per run (default 90 s, bounded to
+  10 … 3600 s); 20 seconds **without data** per
   provider call (a slowly but steadily streaming provider is not cut off); one
   request per person at a time; `requestsPerDay` per person and calendar day
   (UTC), counted in the store (survives a restart). A run that never reached the
@@ -369,8 +455,10 @@ own search only serves as a supplement.
   The marker lives in the run and the open conversation, not in the saved
   history: a search restored from the saved searches shows the text without the
   note.
-- **90 seconds per run:** the run ends hard after 90 s with `error` and
-  `code: "timeout"`. An analytical question (“In which room are there the most
+- **Total time per run (`agent.maxRunSeconds`, default 90 s):** the run ends
+  hard after that time with `error` and `code: "timeout"`. A proxy in front
+  cuts a stream that stays silent longer than its idle timeout (Apache:
+  `Timeout`, default 300 s) — keep the provider profile's `timeoutMs` below it. An analytical question (“In which room are there the most
   hits about …?”) needs more than one search and can run past that against a slow
   model — measured: `privateBob` exceeded the limit after 14 searches. The view
   should keep the last `status` standing (it holds the running search) and offer

@@ -25,6 +25,7 @@ import {
   removeAdminEntries,
 } from "./admin-menu.ts";
 import { ADMIN_PAGE_VIEW_KEY, ADMIN_PAGE_VIEW_VALUE, addressNamesAdminView, showsAdminView } from "./admin-view.ts";
+import { giveHandoff, legacySearch, readCarried, stripContent, takeHandoff, writeCarried } from "../history-state.ts";
 import { searchGlyph } from "./glyph.ts";
 import { NAV_BUTTON_LABEL_DE } from "./labels.de.ts";
 
@@ -99,16 +100,20 @@ const OPEN_FLAG = "rcs:open-home";
 const HOME_JUMP_GUARD_MS = 10_000;
 const BUTTON_LABEL = "MyRocketSearch";
 /**
- * The keys that the search state carries in the address of the Rocket.Chat page
- * (ticket K-015). Display options of the frame (embed, view) do not belong
- * there: they describe the frame, not the search.
- */
-/**
  * The keys that the address of the Rocket.Chat page shares with the frame.
  * `view` belongs to them: the "administration" view in the frame must survive a reload of the
- * page (orchestrator, 02.12.2026).
+ * page (orchestrator, 02.12.2026). The content keys are only read here for old
+ * links — they never stand in an address this loader writes (2.0.0).
  */
 export const ADDRESS_KEYS = ["q", "rooms", "authors", "after", "before", "has", "threads", "sort", "view"] as const;
+/**
+ * The keys of the search state that may still stand in the address of the
+ * Rocket.Chat page: they name the view, not what is looked for.
+ */
+const KEPT_ADDRESS_KEYS = ["view"] as const;
+
+/** Tab-lokale Kopie des Suchzustands (siehe backedUpSearch). */
+const BACKUP_KEY = "rcs:last";
 /**
  * How long the configuration is waited for — on the click and on the exchange of the
  * session token, before the existing state applies.
@@ -350,16 +355,23 @@ export function stateSearch(params: URLSearchParams): string {
 }
 
 /**
- * Builds the address of the results page from the search state. `search` is a
- * character string like `q=invoice&rooms=r1` (the same keys as in the
- * address of the Rocket.Chat page); the display mode the loader sets itself.
+ * Builds the address of the results page. The search state no longer travels in
+ * it (2.0.0): the frame gets it by message after the load, so the address that
+ * the browser requests carries no term. Only the display mode stands in it.
  */
 export function appUrl(basePath: string, mode: DisplayMode, search = ""): string {
   const url = new URL(`${basePath}/app/`, `${window.location.origin}`);
   const params = new URLSearchParams(search);
   params.delete("embed");
-  for (const [key, value] of params) url.searchParams.set(key, value);
+  // Old callers may still hand a state along; it is not part of the address.
+  stripContent(url);
   if (mode !== "standalone") url.searchParams.set("embed", mode);
+  const view = params.get("view");
+  if (view !== null && view.length > 0) url.searchParams.set("view", view);
+  // `back` describes the frame, not the search (K-077): the administration in
+  // the content area leads back to the administration page.
+  const back = params.get("back");
+  if (back !== null && back.length > 0) url.searchParams.set("back", back);
   return url.pathname + url.search;
 }
 
@@ -899,34 +911,112 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
     host.setAttribute(OVERLAY_ATTR, "");
     const frame = doc.createElement("iframe");
     frame.title = BUTTON_LABEL;
+    // No state in the address (2.0.0): the frame gets it after the load.
     frame.src = appUrl(basePath, "overlay", search);
     host.appendChild(frame);
     doc.body.appendChild(host);
     overlay = host;
     overlaySearch = search;
-    frame.addEventListener("load", () => sendTokens(frame));
+    frame.addEventListener("load", () => {
+      sendTokens(frame);
+      // On a reload of the frame alone the loader has no state of its own for
+      // the overlay: the frame keeps its state in its own history entry (in
+      // overlay mode it does not report it to the page). Sending an empty state
+      // would make the frame overwrite that entry — an explicit sort and the
+      // whole search were gone after a reload (measured 09.12.2026). So only a
+      // known state is sent; without one the frame keeps what it carries.
+      const current = carriedSearch() || overlaySearch || "";
+      if (current.length === 0) return;
+      overlaySearch = current;
+      sendMessage(frame, { type: "rc-search:state", search: current, generation });
+    });
   };
 
   /**
-   * Writes the search state into the address of the Rocket.Chat page. Only the
-   * own keys are replaced: what the client otherwise carries in the address
-   * stays.
+   * Writes the search state into the history entry of the Rocket.Chat page.
+   *
+   * The state used to stand in the address (K-015). It no longer does (2.0.0):
+   * an address is requested and thereby written into the access log of every
+   * server on the way — measured on the production proxy it held each
+   * `?q=…` in plain text. `history.state` survives a reload and forward/back and
+   * carries no request. Only `view` keeps standing in the address: it names
+   * which view of the frame is open, not what is looked for.
    */
   const writeAddress = (search: string, push: boolean): void => {
     try {
-      const url = new URL(win.location.href);
-      for (const key of ADDRESS_KEYS) url.searchParams.delete(key);
-      const next = new URLSearchParams(search);
-      for (const key of ADDRESS_KEYS) {
-        const value = next.get(key);
-        if (value !== null && value.length > 0) url.searchParams.set(key, value);
-      }
-      const target = `${url.pathname}${url.search}${url.hash}`;
-      if (push) win.history.pushState(null, "", target);
-      else win.history.replaceState(null, "", target);
+      writeCarried(win.history, win.location, search, push, KEPT_ADDRESS_KEYS);
+      backUp(search);
       lastHomeSearch = search;
     } catch {
       // Without history (exotic host) the function stays in place.
+    }
+  };
+
+  /**
+   * The search state of the page: the history entry, plus the view that stands
+   * in the address.
+   *
+   * `view` describes the frame (administration or search), not what is looked
+   * for — it keeps standing in the address (K-077) and is merged back here. A
+   * `view` alone opens nothing: without a carried state the answer is empty
+   * (K-057 — otherwise an empty frame would hang in the next anchor).
+   */
+  const carriedSearch = (): string => {
+    try {
+      const carried = readCarried(win.history);
+      if (carried.length === 0) return "";
+      const params = new URLSearchParams(carried);
+      const view = new URLSearchParams(win.location.search).get("view");
+      if (view !== null && view.length > 0) params.set("view", view);
+      return params.toString();
+    } catch {
+      return "";
+    }
+  };
+
+  /**
+   * Copy of the state for the page this tab is on.
+   *
+   * The loader script runs after Rocket.Chat's client has already written its own
+   * state into the entry (measured 09.12.2026): on a reload the entry is empty
+   * by the time it is read, and the search would be gone. The copy is only used
+   * when it belongs to the very address the tab is on, so a different page
+   * starts clean and an ended search (which clears it) stays ended.
+   *
+   * It is also bound to the person who made the search. Without that, a logout
+   * in this tab (which leaves `sessionStorage` standing) would hand the term to
+   * the next person who logs in here: the address no longer tells the two apart,
+   * because it no longer carries the search (2.0.0).
+   */
+  const backedUpSearch = (): string => {
+    try {
+      const raw = win.sessionStorage.getItem(BACKUP_KEY);
+      if (raw === null) return "";
+      const parsed = JSON.parse(raw) as { search?: unknown; where?: unknown; userId?: unknown };
+      if (typeof parsed.search !== "string" || typeof parsed.where !== "string") return "";
+      const userId = sessions.current().userId;
+      if (userId === undefined || parsed.userId !== userId) return "";
+      return parsed.where === win.location.pathname + win.location.search ? parsed.search : "";
+    } catch {
+      return "";
+    }
+  };
+
+  const backUp = (search: string): void => {
+    try {
+      if (search.length === 0) win.sessionStorage.removeItem(BACKUP_KEY);
+      else {
+        win.sessionStorage.setItem(
+          BACKUP_KEY,
+          JSON.stringify({
+            search,
+            where: win.location.pathname + win.location.search,
+            userId: sessions.current().userId ?? "",
+          }),
+        );
+      }
+    } catch {
+      // Without storage the entry alone carries the state.
     }
   };
 
@@ -1028,7 +1118,11 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
       frame.addEventListener("load", () => {
         if (homeFrame !== frame) return;
         sendTokens(frame);
-        sendMessage(frame, { type: "rc-search:state", search: lastHomeSearch ?? "", generation });
+        // The freshest state the loader holds: its entry can be newer than
+        // `lastHomeSearch` (a reload of the frame alone must not fall back to a
+        // stale value and lose an explicit choice). An empty entry means "no
+        // information", so the remembered report answers next.
+        sendMessage(frame, { type: "rc-search:state", search: carriedSearch() || lastHomeSearch || "", generation });
         // The cursor belongs in the search row (ticket K-020). Sent twice, with
         // a gap: the first shot can arrive before the page has drawn its
         // search row. Both without `front` — they do not close an
@@ -1112,6 +1206,23 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
   };
 
   /**
+   * Puts the search state back into the history entry when something else has
+   * replaced it.
+   *
+   * Rocket.Chat's client writes its own state into the entry while it boots
+   * (measured 09.12.2026): the entry the loader had just equipped then carries
+   * no search anymore, and a reload or a step back would lose it. The observer
+   * runs on every DOM wave anyway; the comparison is cheap and the write only
+   * happens when the state is really gone.
+   */
+  const ensureCarried = (search: string | undefined): void => {
+    if (search === undefined || search.length === 0) return;
+    const wanted = new URLSearchParams(search).toString();
+    if (new URLSearchParams(readCarried(win.history)).toString() === wanted) return;
+    writeAddress(search, false);
+  };
+
+  /**
    * Redeems a waiting click and restores a frame that the
    * client lost on redrawing Layout_Home_Body. Runs at every
    * DOM wave of the observer.
@@ -1132,6 +1243,7 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
     }
     const search = pendingHome ?? lastHomeSearch ?? overlaySearch;
     if (search === undefined) return;
+    ensureCarried(search);
     if (pendingHome === undefined && overlay === undefined) {
       if (anchor.querySelector(`iframe[${HOME_FRAME_ATTR}]`) !== null) {
         // The frame stands; the cards may have been redrawn.
@@ -1156,6 +1268,10 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
    */
   const closeHomeSearch = (): void => {
     const frame = homeFrame;
+    // The ended search must not come back through the tab-local copy on the next
+    // reload (measured in the consequence review, 09.12.2026): the address no
+    // longer tells "search open" from "search ended", both are `/home`.
+    backUp("");
     // On the arrow the focus stands in the frame; without a move it would fall to <body> and
     // the person would lose their place in keyboard operation (ticket K-032).
     const hadFocus = frame !== undefined && doc.activeElement === frame;
@@ -1177,6 +1293,9 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
     if (config.displayMode === "standalone") {
       // A search text from the address does not navigate out of the chat.
       if (fromUrl) return;
+      // The state crosses the document change in the tab, not in the address
+      // (2.0.0): the search page would otherwise be requested with the term.
+      giveHandoff(win.sessionStorage, search);
       win.location.assign(appUrl(basePath, "standalone", search));
       return;
     }
@@ -1200,7 +1319,9 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
       // Rocket.Chat does not run its after-login redirect again. The loader keeps
       // running across the jump, so it redeems the intent itself — on the start
       // page, waiting for the anchor like a click there would.
-      win.history.pushState(null, "", `/home${search.length > 0 ? `?${search}` : ""}`);
+      win.history.pushState(null, "", "/home");
+      // The state belongs to the new entry, not to its address (2.0.0).
+      writeCarried(win.history, win.location, search, false, KEPT_ADDRESS_KEYS);
       win.dispatchEvent(new PopStateEvent("popstate"));
       decide(search, fromUrl);
       return;
@@ -1383,7 +1504,7 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
         // First the address, then the frame: writeAddress notes the
         // written state, and a noted state would let the observer
         // put the frame back in right away.
-        if (stateSearch(new URLSearchParams(win.location.search)).length > 0) writeAddress("", true);
+        if (carriedSearch().length > 0) writeAddress("", true);
         closeHomeSearch();
         return;
       }
@@ -1421,7 +1542,15 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
     // forward moved the history: it must not reset the address.
     if (typeof data.generation === "number" && data.generation < generation) return;
     const search = stateSearch(new URLSearchParams(data.search));
-    if (search === lastHomeSearch) return;
+    // Nothing to do only when the entry already carries exactly this state. It
+    // can have lost it — Rocket.Chat's client writes its own state while it boots
+    // (measured 09.12.2026) — so `lastHomeSearch` alone is no proof.
+    if (
+      search === lastHomeSearch &&
+      new URLSearchParams(readCarried(win.history)).toString() === new URLSearchParams(search).toString()
+    ) {
+      return;
+    }
     writeAddress(search, data.push === true);
   };
   win.addEventListener("message", onMessage);
@@ -1443,7 +1572,7 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
     // it alone decides whether the view stands (K-080).
     adminViewPath = undefined;
     flushAdminView();
-    const search = stateSearch(new URLSearchParams(win.location.search));
+    const search = carriedSearch();
     generation += 1;
     const frame = homeFrame;
     const onHome = onHomeRoute();
@@ -1510,7 +1639,31 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
   // A shared link (/home?q=…&rooms=…) opens the search directly in the anchor,
   // with all filters. On the home page the anchor can still be missing; the
   // intent stays and is redeemed as soon as it appears.
-  const initialSearch = stateSearch(new URLSearchParams(win.location.search));
+  //
+  // Since 2.0.0 the state of a reload is carried in the history entry. An old
+  // link still names it in the address: it is taken once — the request that
+  // delivered it is logged anyway — and the address is cleaned in the same beat,
+  // so that every later request of this page carries nothing.
+  const legacy = legacySearch(win.location.search);
+  // The standalone page and the start path hand the state over across the
+  // document change (2.0.0): the address of that navigation must not carry it.
+  //
+  // A view alone opens nothing (K-057), but `view=admin` is an exception: the
+  // administration in the content area (K-077) lives in the frame, and its
+  // address names no content — without this the view would not come back on a
+  // reload.
+  const viewOnly = new URLSearchParams(win.location.search).get("view") === "admin" ? "view=admin" : "";
+  const initialSearch =
+    carriedSearch() || backedUpSearch() || legacy || takeHandoff(win.sessionStorage) || viewOnly;
+  if (legacy.length > 0) {
+    try {
+      // `kept` stays empty: the legacy state names content only, and a non-empty
+      // `kept` would delete `view` — the one key an old link needs to keep.
+      writeCarried(win.history, win.location, initialSearch, false, []);
+    } catch {
+      // Without history the old link still opens the search once.
+    }
+  }
   let wantsOpen = false;
   try {
     wantsOpen = win.sessionStorage.getItem(OPEN_FLAG) === "1";
@@ -1559,6 +1712,15 @@ export function startLoader(deps: LoaderDeps): LoaderHandle {
       config = { ...config, ...remote };
       // A mode change can make the floating button superfluous.
       attach();
+      // The mode arrived after a click that had to fall back to the default:
+      // the search then stands in the overlay although it belongs in the main
+      // area. Move it there now (measured 09.12.2026 — a slow configuration
+      // answer turned the main area into an overlay).
+      if (config.displayMode === "home" && overlay !== undefined && overlaySearch !== undefined && onHomeRoute()) {
+        const search = overlaySearch;
+        closeOverlay();
+        openHome(search);
+      }
       finishConfig();
     })
     .catch(() => {

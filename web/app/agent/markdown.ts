@@ -136,3 +136,18 @@ export function citationFromHref(href: string | undefined): number | undefined {
   const match = CITE_HREF.exec(href);
   return match === null ? undefined : Number(match[1]);
 }
+
+/**
+ * Whether a link may stay clickable (DSFA R5, 2.0.0).
+ *
+ * Allowed is exactly what stands verbatim in the text of a message delivered in
+ * this run — the set comes from the service (src/agent/links.ts), never from the
+ * answer. No normalising, no prefix, no query-string comparison: an address with
+ * an appended parameter is the model's own decoration, and a look-alike domain is
+ * a different host. Everything else renders as text: a click is the step that
+ * would leave the installation, and it must follow from a message, not from a
+ * sentence the model wrote.
+ */
+export function allowedTarget(href: string | undefined, allowed: ReadonlySet<string>): boolean {
+  return href !== undefined && href.length > 0 && allowed.has(href);
+}

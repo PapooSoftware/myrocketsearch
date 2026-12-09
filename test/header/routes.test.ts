@@ -137,10 +137,14 @@ describe("DELETE /api/session", () => {
   });
 });
 
-describe("GET /api/header/rooms", () => {
+describe("POST /api/header/rooms", () => {
   it("401 without sign-in", async () => {
     const { app } = build();
-    const response = await app.inject({ url: "/rc-search/api/header/rooms?q=invoice" });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/header/rooms",
+      payload: { q: "invoice" },
+    });
     expect(response.statusCode).toBe(401);
     await app.close();
   });
@@ -149,7 +153,9 @@ describe("GET /api/header/rooms", () => {
     const { app, sessions } = build();
     const issued = sessions.issue(USER);
     const response = await app.inject({
-      url: "/rc-search/api/header/rooms?q=invoice",
+      method: "POST",
+      url: "/rc-search/api/header/rooms",
+      payload: { q: "invoice" },
       headers: { "x-user-id": "u1", "x-auth-token": issued.token },
     });
 
@@ -165,7 +171,9 @@ describe("GET /api/header/rooms", () => {
     const { app, sessions } = build({ withSearch: false });
     const issued = sessions.issue(USER);
     const response = await app.inject({
-      url: "/rc-search/api/header/rooms?q=x",
+      method: "POST",
+      url: "/rc-search/api/header/rooms",
+      payload: { q: "x" },
       headers: { "x-user-id": "u1", "x-auth-token": issued.token },
     });
     expect(response.statusCode).toBe(503);
@@ -176,10 +184,22 @@ describe("GET /api/header/rooms", () => {
     const { app, sessions } = build();
     const issued = sessions.issue(USER);
     const response = await app.inject({
-      url: `/rc-search/api/header/rooms?q=${"x".repeat(513)}`,
+      method: "POST",
+      url: "/rc-search/api/header/rooms",
+      payload: { q: "x".repeat(513) },
       headers: { "x-user-id": "u1", "x-auth-token": issued.token },
     });
     expect(response.statusCode).toBe(400);
+    await app.close();
+  });
+
+  it("the old GET form answers 405 instead of reading the query string", async () => {
+    // 2.0.0: the term must not stand in an address — it would land in the
+    // access log of the proxy.
+    const { app } = build();
+    const response = await app.inject({ url: "/rc-search/api/header/rooms?q=gehalt" });
+    expect(response.statusCode).toBe(405);
+    expect(JSON.stringify(response.json())).not.toContain("gehalt");
     await app.close();
   });
 
@@ -187,7 +207,9 @@ describe("GET /api/header/rooms", () => {
     const { app, sessions } = build();
     const issued = sessions.issue(USER);
     const response = await app.inject({
-      url: "/rc-search/api/header/rooms?q=a&q=b",
+      method: "POST",
+      url: "/rc-search/api/header/rooms",
+      payload: { q: 5 },
       headers: { "x-user-id": "u1", "x-auth-token": issued.token },
     });
     expect(response.statusCode).toBe(400);
@@ -222,10 +244,10 @@ describe("Limits and headers of the header routes", () => {
     const issued = sessions.issue(USER);
     const headers = { "x-user-id": "u1", "x-auth-token": issued.token };
     for (let i = 0; i < 300; i += 1) {
-      const allowed = await app.inject({ url: "/rc-search/api/header/rooms?q=x", headers });
+      const allowed = await app.inject({ method: "POST", url: "/rc-search/api/header/rooms", payload: { q: "x" }, headers });
       expect(allowed.statusCode).toBe(200);
     }
-    const blocked = await app.inject({ url: "/rc-search/api/header/rooms?q=x", headers });
+    const blocked = await app.inject({ method: "POST", url: "/rc-search/api/header/rooms", payload: { q: "x" }, headers });
     expect(blocked.statusCode).toBe(429);
     await app.close();
   });
@@ -242,7 +264,9 @@ describe("Limits and headers of the header routes", () => {
     expect(exchange.headers["cache-control"]).toBe("no-store");
 
     const rooms = await app.inject({
-      url: "/rc-search/api/header/rooms?q=x",
+      method: "POST",
+      url: "/rc-search/api/header/rooms",
+      payload: { q: "x" },
       headers: { "x-user-id": "u1", "x-auth-token": issued.token },
     });
     expect(rooms.statusCode).toBe(200);

@@ -6,8 +6,9 @@
  * - `POST /api/session` exchanges a verified Rocket.Chat token for an own,
  *   short-lived session token. The same call renews it.
  * - `DELETE /api/session` invalidates it (sign-out, change of person).
- * - `GET /api/header/rooms` returns the person's rooms with the hit count of
- *   the term — the rooms row of the menu.
+ * - `POST /api/header/rooms` returns the person's rooms with the hit count of
+ *   the term — the rooms row of the menu. The term travels in the body (2.0.0):
+ *   a term in an address would land in the access log of the proxy.
  *
  * The exchange runs through the previous path (`auth`), so that the
  * Rocket.Chat token is verified exactly where it always was verified. The menu
@@ -20,6 +21,7 @@ import { ERROR_CODES, HttpError } from "../http/errors.ts";
 import type { RoomSource } from "../rooms/routes.ts";
 import type { SearchClient } from "../search/query.ts";
 import { perKeyLimiter } from "../http/limiter.ts";
+import { bodyOf, bodyOnly, FILTER_BODY_LIMIT } from "../http/params.ts";
 import { roomHits, ROOM_HIT_LIMIT } from "./rooms.ts";
 import { isSessionToken, type SessionResolver, type SessionStore } from "./session.ts";
 
@@ -85,7 +87,7 @@ export function registerHeaderRoutes(app: FastifyInstance, options: HeaderRoutes
     return reply.code(204).send();
   });
 
-  app.get(`${basePath}/api/header/rooms`, async (request, reply) => {
+  app.post(`${basePath}/api/header/rooms`, { bodyLimit: FILTER_BODY_LIMIT }, async (request, reply) => {
     const user = await options.authorize.resolveUser(request.headers);
     // Every call costs an aggregation in OpenSearch and a query of the room
     // source; without a limit a signed-in person is an amplifier.
@@ -96,8 +98,7 @@ export function registerHeaderRoutes(app: FastifyInstance, options: HeaderRoutes
       throw new HttpError(503, "Room hits are not available in this role.", ERROR_CODES.roleUnavailable);
     }
     reply.header("cache-control", "no-store");
-    const query = request.query as Record<string, unknown>;
-    const q = query.q;
+    const q = bodyOf(request.body).q;
     if (q !== undefined && typeof q !== "string") throw new HttpError(400, "q must be text.", ERROR_CODES.invalidField);
     const text = (q ?? "").trim();
     if (text.length > MAX_QUERY_LENGTH) {
@@ -107,5 +108,9 @@ export function registerHeaderRoutes(app: FastifyInstance, options: HeaderRoutes
       { client: options.search, alias: options.alias, rooms: options.rooms, ...(options.report ? { report: options.report } : {}) },
       { user, q: text, limit: ROOM_HIT_LIMIT },
     );
+  });
+
+  app.get(`${basePath}/api/header/rooms`, async () => {
+    throw bodyOnly();
   });
 }

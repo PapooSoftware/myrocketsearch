@@ -53,16 +53,21 @@ function build(withSource = true, calls: Call[] = []) {
   return app;
 }
 
-describe("GET /api/users/suggest", () => {
+describe("POST /api/users/suggest", () => {
   it("401 without sign-in", async () => {
     const app = build();
-    expect((await app.inject({ url: "/rc-search/api/users/suggest?q=mi" })).statusCode).toBe(401);
+    expect((await app.inject({ method: "POST", url: "/rc-search/api/users/suggest", payload: { "q": "mi" } })).statusCode).toBe(401);
     await app.close();
   });
 
   it("503 without a user source", async () => {
     const app = build(false);
-    const response = await app.inject({ url: "/rc-search/api/users/suggest?q=mi", headers });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "q": "mi" },
+      headers,
+    });
     expect(response.statusCode).toBe(503);
     await app.close();
   });
@@ -70,7 +75,12 @@ describe("GET /api/users/suggest", () => {
   it("returns the suggestions of the source with trimmed input", async () => {
     const calls: Call[] = [];
     const app = build(true, calls);
-    const response = await app.inject({ url: "/rc-search/api/users/suggest?q=%20mi%20", headers });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "q": " mi " },
+      headers,
+    });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ users: [{ username: "mira", name: "Mira", sharedRooms: 3 }] });
     expect(calls).toEqual([{ query: "mi", limit: 50, offset: 0 }]);
@@ -80,7 +90,12 @@ describe("GET /api/users/suggest", () => {
   it("passes a chosen limit on", async () => {
     const calls: Call[] = [];
     const app = build(true, calls);
-    const response = await app.inject({ url: "/rc-search/api/users/suggest?q=mi&limit=3", headers });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "q": "mi", limit: "3" },
+      headers,
+    });
     expect(response.statusCode).toBe(200);
     expect(calls).toEqual([{ query: "mi", limit: 3, offset: 0 }]);
     await app.close();
@@ -92,7 +107,7 @@ describe("GET /api/users/suggest", () => {
     // more to come.
     const calls: Call[] = [];
     const app = build(true, calls);
-    const response = await app.inject({ url: "/rc-search/api/users/suggest", headers });
+    const response = await app.inject({ method: "POST", url: "/rc-search/api/users/suggest", headers });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ users: [{ username: "mira", name: "Mira", sharedRooms: 3 }] });
     expect(calls).toEqual([{ query: "", limit: 51, offset: 0 }]);
@@ -109,11 +124,21 @@ describe("GET /api/users/suggest", () => {
     const app = Fastify();
     registerUserRoutes(app, { basePath: "/rc-search", auth, users: source(many, calls) });
 
-    const first = await app.inject({ url: "/rc-search/api/users/suggest", headers });
+    const first = await app.inject({ method: "POST", url: "/rc-search/api/users/suggest", headers });
     expect(first.json()).toMatchObject({ next: 50 });
     expect((first.json() as { users: unknown[] }).users).toHaveLength(50);
 
-    const second = await app.inject({ url: "/rc-search/api/users/suggest?offset=50", headers });
+    const second = await app.inject({
+
+      method: "POST",
+
+      url: "/rc-search/api/users/suggest",
+
+      payload: { "offset": "50" },
+
+      headers,
+
+    });
     expect((second.json() as { users: unknown[] }).users).toHaveLength(10);
     expect((second.json() as { next?: number }).next).toBeUndefined();
     expect(calls).toEqual([
@@ -136,23 +161,43 @@ describe("GET /api/users/suggest", () => {
     };
     const app = Fastify();
     registerUserRoutes(app, { basePath: "/rc-search", auth, users: endless });
-    const capped = await app.inject({ url: "/rc-search/api/users/suggest?offset=10000&limit=50", headers });
+    const capped = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "offset": "10000", limit: "50" },
+      headers,
+    });
     expect((capped.json() as { next?: number }).next, "no offset beyond the limit").toBeUndefined();
-    const normal = await app.inject({ url: "/rc-search/api/users/suggest?offset=9950&limit=50", headers });
+    const normal = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "offset": "9950", limit: "50" },
+      headers,
+    });
     expect((normal.json() as { next?: number }).next).toBe(10000);
     await app.close();
   });
 
   it("rejects an offset together with input", async () => {
     const app = build();
-    const response = await app.inject({ url: "/rc-search/api/users/suggest?q=mi&offset=8", headers });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "q": "mi", offset: "8" },
+      headers,
+    });
     expect(response.statusCode).toBe(400);
     await app.close();
   });
 
   it("rejects input that is too long", async () => {
     const app = build();
-    const response = await app.inject({ url: `/rc-search/api/users/suggest?q=${"a".repeat(101)}`, headers });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "q": "a".repeat(101) },
+      headers,
+    });
     expect(response.statusCode).toBe(400);
     await app.close();
   });
@@ -160,7 +205,12 @@ describe("GET /api/users/suggest", () => {
   it("rejects limits outside 1 to 50", async () => {
     const app = build();
     for (const limit of ["0", "51", "many"]) {
-      const response = await app.inject({ url: `/rc-search/api/users/suggest?q=mi&limit=${limit}`, headers });
+      const response = await app.inject({
+        method: "POST",
+        url: `/rc-search/api/users/suggest`,
+        payload: { "q": "mi", limit: `${limit}` },
+        headers,
+      });
       expect(response.statusCode, `limit=${limit}`).toBe(400);
     }
     await app.close();
@@ -168,14 +218,27 @@ describe("GET /api/users/suggest", () => {
 
   it("rejects unknown parameters", async () => {
     const app = build();
-    const response = await app.inject({ url: "/rc-search/api/users/suggest?q=mi&sort=newest", headers });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "q": "mi", sort: "newest" },
+      headers,
+    });
     expect(response.statusCode).toBe(400);
     await app.close();
   });
 
-  it("rejects a q that is not text (set several times)", async () => {
+  it("rejects a q that is not text", async () => {
+    // A body carries one value per name; the rule that survives from the
+    // query-string form is that a non-text value is a 400, not a silent
+    // coerce.
     const app = build();
-    const response = await app.inject({ url: "/rc-search/api/users/suggest?q=a&q=b", headers });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "q": 5 },
+      headers,
+    });
     expect(response.statusCode).toBe(400);
     await app.close();
   });
@@ -183,7 +246,12 @@ describe("GET /api/users/suggest", () => {
   it("sets cache-control no-store", async () => {
     // The answer is person-related (shared rooms).
     const app = build();
-    const response = await app.inject({ url: "/rc-search/api/users/suggest?q=mi", headers });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "q": "mi" },
+      headers,
+    });
     expect(response.headers["cache-control"]).toBe("no-store");
     await app.close();
   });
@@ -191,10 +259,20 @@ describe("GET /api/users/suggest", () => {
   it("more than 600 queries per person and minute yield 429", async () => {
     const app = build();
     for (let index = 0; index < 600; index += 1) {
-      const response = await app.inject({ url: `/rc-search/api/users/suggest?q=mi${index}`, headers });
+      const response = await app.inject({
+        method: "POST",
+        url: `/rc-search/api/users/suggest`,
+        payload: { "q": `mi${index}` },
+        headers,
+      });
       expect(response.statusCode).toBe(200);
     }
-    const blocked = await app.inject({ url: "/rc-search/api/users/suggest?q=mi", headers });
+    const blocked = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "q": "mi" },
+      headers,
+    });
     expect(blocked.statusCode).toBe(429);
     await app.close();
   });

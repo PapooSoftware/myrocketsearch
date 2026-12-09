@@ -21,6 +21,7 @@ import { createMongoMessageSource } from "./search/context.ts";
 import { registerSearchRoutes } from "./search/routes.ts";
 import { registerSavedRoutes } from "./saved/routes.ts";
 import { openSavedStore, type SavedStore } from "./saved/store.ts";
+import { memoryPendingAgents } from "./saved/pending.ts";
 import type { CountClient } from "./saved/counts.ts";
 import { registerRoomRoutes, MongoRoomSource, type RoomSource } from "./rooms/routes.ts";
 import { registerUserRoutes, MongoUserSource, type UserSource } from "./users/routes.ts";
@@ -130,6 +131,14 @@ export function listenTarget(settings: Settings): { port: number; host: string }
  * nor personal names, but are needed for troubleshooting.
  */
 const KEPT_PARAMETERS = new Set(["rooms", "after", "before", "has", "threads", "sort", "cursor", "size", "limit"]);
+
+/**
+ * How often the service drops agent histories past their period (2.0.0 point 2).
+ * Hourly: the read path already delivers nothing past the deadline, the sweep
+ * only takes it off the disk, and the number of entries is bounded by
+ * SAVED_LIMIT per person.
+ */
+const SAVED_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
 /**
  * Address for the access log. Without consent (`privacy.logQueries`) search
@@ -329,6 +338,12 @@ export function buildServer({ settings, probes, logger = false, logStream, api, 
   // search; it hangs on the role "agent".
   const roles = settings.service.roles;
   const validated = api && (roles.includes("api") || roles.includes("agent")) ? searchConfig(settings) : undefined;
+  /**
+   * The last agent run per person, in memory only, until the click on "Save
+   * search" moves it into the store (2.0.0 point 1). One instance for both
+   * routes: the agent route fills it, the saved routes take it.
+   */
+  const pendingAgents = api?.agent !== undefined && api.saved !== undefined ? memoryPendingAgents() : undefined;
   // One facade for all routes: it accepts the own, short-lived session token
   // AND the Rocket.Chat token. That way every existing caller stays valid.
   const sessions = api ? new SessionStore({ ttlSeconds: settings.auth.sessionSeconds }) : undefined;
@@ -380,6 +395,20 @@ export function buildServer({ settings, probes, logger = false, logStream, api, 
         auth: authorize ?? api.auth,
         store: api.saved,
         ...(api.savedCounts !== undefined ? { counts: api.savedCounts } : {}),
+        ...(pendingAgents !== undefined ? { pending: pendingAgents } : {}),
+        // Read per request like every other setting: a change in the
+        // administration applies without a restart (2.0.0 point 2).
+        agentRetentionDays: () => {
+          if (admin === undefined) return settings.saved.agentRetentionDays;
+          try {
+            const value = readSettingValue(admin.env, admin.store, "saved.agentRetentionDays");
+            return typeof value === "number" ? value : settings.saved.agentRetentionDays;
+          } catch {
+            return settings.saved.agentRetentionDays;
+          }
+        },
+        // The sources an opened entry is checked against (2.0.0 point 3).
+        ...(api.messages !== undefined ? { messages: api.messages } : {}),
         report: (message, error) => app.log.error({ err: error }, message),
       });
     }
@@ -453,6 +482,7 @@ export function buildServer({ settings, probes, logger = false, logStream, api, 
           roomTypes: current.agent.roomTypes,
           maxSteps: current.agent.maxSteps,
           maxMessages: current.agent.maxMessages,
+          maxRunSeconds: current.agent.maxRunSeconds,
           systemPrompt: current.agent.systemPrompt,
           requestsPerDay: current.agent.requestsPerDay,
           ...(current.agent.defaultProvider !== undefined ? { defaultProvider: current.agent.defaultProvider } : {}),
@@ -483,7 +513,7 @@ export function buildServer({ settings, probes, logger = false, logStream, api, 
         rooms,
         threads: agent.threads,
         roomTypes: agent.roomTypes,
-        ...(api.saved !== undefined ? { saved: api.saved } : {}),
+        ...(pendingAgents !== undefined ? { pending: pendingAgents } : {}),
         ...(api.names !== undefined ? { names: api.names } : {}),
         report: (message, error) => app.log.error({ err: error }, message),
       });
@@ -676,7 +706,36 @@ export async function startServer(env: NodeJS.ProcessEnv = process.env): Promise
   }));
 
 
+  /**
+   * The sweep drops agent histories past their period (2.0.0 point 2). It runs
+   * here, not in the indexer: the store belongs to this process and the indexer
+   * never opens it. Hourly — the read path already hides an expired history, the
+   * sweep only takes it off the disk.
+   *
+   * It starts with the listener, not before: a large store would otherwise delay
+   * the start, and the sweep blocks the event loop while SQLite reads (the store
+   * is synchronous).
+   */
+  const sweepAgents = (): void => {
+    try {
+      let days = settings.saved.agentRetentionDays;
+      try {
+        days = loadSettings(env, store).saved.agentRetentionDays;
+      } catch {
+        // An unreadable value is no reason to keep stale text waiting.
+      }
+      const removed = saved.sweepAgents(days);
+      if (removed > 0) {
+        app.log.info(`saved searches: dropped ${removed} agent ${removed === 1 ? "history" : "histories"} past the period`);
+      }
+    } catch (error) {
+      app.log.error({ err: error }, "saved searches: the sweep failed");
+    }
+  };
+  let sweepTimer: NodeJS.Timeout | undefined;
+
   app.addHook("onClose", async () => {
+    if (sweepTimer !== undefined) clearInterval(sweepTimer);
     await mongo.close();
     saved.close();
     store.close();
@@ -686,6 +745,12 @@ export async function startServer(env: NodeJS.ProcessEnv = process.env): Promise
   // Bind address from the settings: by default only the loopback, in the
   // container via RCSEARCH_HOST to 0.0.0.0.
   await app.listen(listenTarget(settings));
+
+  // The first sweep after the listener is up (2.0.0 point 2), then hourly.
+  void sweepAgents();
+  sweepTimer = setInterval(sweepAgents, SAVED_SWEEP_INTERVAL_MS);
+  // The timer must not keep the process alive when the service closes.
+  sweepTimer.unref?.();
 
   // Doctor at start, after listening begins: the loader dot fetches the
   // service via its own address and would run into nothing before that.

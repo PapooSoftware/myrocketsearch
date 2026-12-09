@@ -18,7 +18,7 @@ described, not built yet; work starts on an explicit decision.
 | Switching channels no longer leaves an empty frame; the previous state is not redrawn | done |
 | The administration entry stays inside Rocket.Chat's admin area; a click opens the administration in the content area of that page (no overlay), with `?mrs=admin` in the address so a reload and a shared link restore it, and the arrow or the browser's "Back" returns to the administration page | done |
 | Switching to another entry in the admin menu closes the administration view and hands its page back, leaving no `mrs=admin` behind; while the view stands, the entry is marked as the active one (`aria-current="page"` and the sidebar's own selected style) | done |
-| Search state (term, filters, sorting, view) lives in the address: reload, forward, back and shared links restore it | done |
+| Search state (term, filters, sorting) lives in the browser's history entry, never in the address, while the display keys (`view`, `embed`, `back`) stay in the address: reload, forward and back restore it; an old shared link with `?q=…` opens once and is cleaned | done |
 | The session is renewed automatically after a service restart, without a message | done |
 | Calling the search page without signing in redirects to the login; without a frame it goes to the home page | done |
 | The interface language follows the Rocket.Chat account language, then the setting, falling back to English | done |

@@ -31,6 +31,7 @@ import {
   type LoaderHandle,
 } from "../../web/loader/index.ts";
 import { ADMIN_ENTRY_ACTIVE_CLASS } from "../../web/loader/admin-menu.ts";
+import { readCarried, STATE_KEY } from "../../web/history-state.ts";
 
 interface GlobalWithLoader {
   __rcSearchLoaded?: boolean;
@@ -277,7 +278,8 @@ describe("Loader: display mode", () => {
 
     const frame = document.querySelector<HTMLIFrameElement>("#rc-search-root iframe[data-rc-search-home]");
     expect(frame).not.toBeNull();
-    expect(frame?.src).toContain("q=invoice");
+    // 2.0.0: the address of the frame names the mode only; the term comes by message.
+    expect(frame?.src).not.toContain("invoice");
     expect(frame?.src).toContain("embed=home");
     expect(document.querySelector(`[${OVERLAY_ATTR}]`)).toBeNull();
   });
@@ -361,7 +363,11 @@ describe("Loader: display mode", () => {
       vi.advanceTimersByTime(HOME_ANCHOR_GIVE_UP_MS);
       const overlay = document.querySelector(`[${OVERLAY_ATTR}]`);
       expect(overlay, "after 20 s the last resort").not.toBeNull();
-      expect(overlay?.querySelector("iframe")?.getAttribute("src")).toContain("q=invoice");
+      // The state reaches the overlay frame by message, not through its address.
+      expect(overlay?.querySelector("iframe")?.getAttribute("src")).not.toContain("invoice");
+      const seen = watchFrameMessages(overlay?.querySelector("iframe") as HTMLIFrameElement);
+      (overlay?.querySelector("iframe") as HTMLIFrameElement).dispatchEvent(new Event("load"));
+      expect(seen.some((message) => (message as { search?: string }).search === "q=invoice")).toBe(true);
     } finally {
       vi.useRealTimers();
     }
@@ -420,10 +426,50 @@ describe("Loader: display mode", () => {
     anchor.id = "rc-search-root";
     document.body.appendChild(anchor);
     await vi.waitFor(() => {
-      expect(document.querySelector("#rc-search-root iframe[data-rc-search-home]")?.getAttribute("src")).toContain(
-        "q=invoice",
-      );
+      expect(document.querySelector("#rc-search-root iframe[data-rc-search-home]")).not.toBeNull();
     });
+    // 2.0.0: the frame is not asked for the term — its address carries none.
+    expect(homeFrame().getAttribute("src")).not.toContain("invoice");
+    // The old link was read once and its state moved into the history entry.
+    expect(window.location.search).toBe("");
+    expect(readCarried(window.history)).toBe("q=invoice");
+  });
+
+  it("restores the tab-local copy of the state after a reload", async () => {
+    homePageDom();
+    window.sessionStorage.setItem("rcs:last", JSON.stringify({ search: "q=gehalt", where: "/", userId: "u1" }));
+    start({
+      sessions: {
+        current: () => ({ userId: "u1", token: "t" }),
+        expiresAt: () => undefined,
+        ensure: async () => ({ userId: "u1", token: "t" }),
+        renew: async () => ({ userId: "u1", token: "t" }),
+        revoke: async () => undefined,
+      },
+      fetchConfig: async () => ({ displayMode: "home" }),
+    });
+    await vi.waitFor(() => expect(readCarried(window.history)).toBe("q=gehalt"));
+    window.sessionStorage.removeItem("rcs:last");
+  });
+
+  it("does not take the copy that another person left in this tab", async () => {
+    // After a logout the tab keeps its sessionStorage and the address carries no
+    // search anymore: only the person identifier still tells the two apart.
+    homePageDom();
+    window.sessionStorage.setItem("rcs:last", JSON.stringify({ search: "q=gehalt", where: "/", userId: "u1" }));
+    start({
+      sessions: {
+        current: () => ({ userId: "u2", token: "t" }),
+        expiresAt: () => undefined,
+        ensure: async () => ({ userId: "u2", token: "t" }),
+        renew: async () => ({ userId: "u2", token: "t" }),
+        revoke: async () => undefined,
+      },
+      fetchConfig: async () => ({ displayMode: "home" }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(readCarried(window.history), "the foreign term stays out").toBe("");
+    window.sessionStorage.removeItem("rcs:last");
   });
 
   it("an existing anchor switches to home even with an overlay configuration", () => {
@@ -436,16 +482,18 @@ describe("Loader: display mode", () => {
     expect(document.querySelector(`[${OVERLAY_ATTR}]`)).toBeNull();
   });
 
-  it("mode home: the search text stands in the frame (shareable link)", () => {
+  it("mode home: the search text reaches the frame by message, not in its address", () => {
     document.body.innerHTML = '<div role="search"><input name="filterText" /></div><div id="rc-search-root"></div>';
     const loader = start();
     loader.open("campaign-check");
-    // The frame in the anchor shows the same search text. The address of the
-    // Rocket.Chat page is only written by the frame when it reports its state
-    // (see "mirror the address of the page") — a click alone only opens.
-    expect(document.querySelector("#rc-search-root iframe[data-rc-search-home]")?.getAttribute("src")).toContain(
-      "q=campaign-check",
-    );
+    // The frame in the anchor shows the same search text. Since 2.0.0 it arrives
+    // as a message after the load: a term in the src would be a term in the
+    // access log of the request that fetches the frame.
+    const frame = homeFrame();
+    expect(frame.getAttribute("src")).not.toContain("campaign-check");
+    const seen = watchFrameMessages(frame);
+    frame.dispatchEvent(new Event("load"));
+    expect(seen.some((message) => (message as { search?: string }).search === "q=campaign-check")).toBe(true);
   });
 
   it("mode home without an anchor on another page goes to the start page without reloading it (no overlay)", () => {
@@ -468,8 +516,11 @@ describe("Loader: display mode", () => {
 
     expect(document.querySelector(`[${OVERLAY_ATTR}]`)).toBeNull();
     expect(visited, "no full page load").toEqual([]);
-    expect(window.location.pathname + window.location.search).toBe("/home?q=x");
-    expect(popped, "the client's router hears about it").toEqual(["/home?q=x"]);
+    // 2.0.0: the address keeps the path only; the state rides in the entry.
+    expect(window.location.pathname).toBe("/home");
+    expect(window.location.search).toBe("");
+    expect(readCarried(window.history)).toBe("q=x");
+    expect(popped, "the client's router hears about it").toEqual(["/home"]);
   });
 
   it("opens the overlay instead of jumping again when the start page does not stay (no loop)", () => {
@@ -488,7 +539,11 @@ describe("Loader: display mode", () => {
     loader.open("x");
 
     expect(window.location.pathname, "no second jump").toBe("/channel/general");
-    expect(document.querySelector(`[${OVERLAY_ATTR}]`)?.querySelector("iframe")?.src).toContain("q=x");
+    const overlayFrame = document.querySelector(`[${OVERLAY_ATTR}]`)?.querySelector("iframe") as HTMLIFrameElement;
+    expect(overlayFrame.src).not.toContain("q=x");
+    const seen = watchFrameMessages(overlayFrame);
+    overlayFrame.dispatchEvent(new Event("load"));
+    expect(seen.some((message) => (message as { search?: string }).search === "q=x")).toBe(true);
   });
 
   it("a late-delivered anchor replaces the provisional overlay and takes over its search text", async () => {
@@ -508,7 +563,8 @@ describe("Loader: display mode", () => {
       expect(document.querySelector("#rc-search-root iframe[data-rc-search-home]")).not.toBeNull();
     });
     expect(document.querySelector(`[${OVERLAY_ATTR}]`)).toBeNull();
-    expect(document.querySelector("#rc-search-root iframe")?.getAttribute("src")).toContain("q=invoice");
+    const taken = document.querySelector("#rc-search-root iframe")?.getAttribute("src") ?? "";
+    expect(taken, "the frame address carries no term").not.toContain("invoice");
   });
 
   it("mode overlay opens a frame above the app", () => {
@@ -518,7 +574,9 @@ describe("Loader: display mode", () => {
     loader.open("Control");
     const overlay = document.querySelector(`[${OVERLAY_ATTR}]`);
     expect(overlay).not.toBeNull();
-    expect(overlay?.querySelector("iframe")?.src).toContain("q=Control");
+    const frame = overlay?.querySelector("iframe") as HTMLIFrameElement;
+    expect(frame.src).toContain("embed=overlay");
+    expect(frame.src).not.toContain("Control");
   });
 
   it("the own frame can be closed via a message", async () => {
@@ -548,17 +606,23 @@ describe("Loader: display mode", () => {
 });
 
 describe("Loader: addresses", () => {
-  it("builds the address of the results page with mode and search text", () => {
-    expect(appUrl("/rc-search", "overlay", "q=invoice")).toBe("/rc-search/app/?q=invoice&embed=overlay");
+  it("builds the address of the results page with the mode only", () => {
+    // 2.0.0: the state does not travel in the address — it is sent to the frame
+    // after the load. The mode stands there because the frame reads it itself.
+    expect(appUrl("/rc-search", "overlay", "q=invoice")).toBe("/rc-search/app/?embed=overlay");
     expect(appUrl("/rc-search", "standalone", "")).toBe("/rc-search/app/");
   });
 
-  it("takes the full state along and sets the mode itself", () => {
+  it("keeps the display keys and drops every content key", () => {
     expect(appUrl("/rc-search", "home", "q=invoice&rooms=r1,r2&sort=relevance")).toBe(
-      "/rc-search/app/?q=invoice&rooms=r1%2Cr2&sort=relevance&embed=home",
+      "/rc-search/app/?embed=home",
     );
     // An embed from the state must not overwrite the mode.
-    expect(appUrl("/rc-search", "overlay", "q=x&embed=home")).toBe("/rc-search/app/?q=x&embed=overlay");
+    expect(appUrl("/rc-search", "overlay", "q=x&embed=home")).toBe("/rc-search/app/?embed=overlay");
+    // The administration in the content area needs both keys in the frame.
+    expect(appUrl("/rc-search", "home", "q=invoice&view=admin&back=admin")).toBe(
+      "/rc-search/app/?embed=home&view=admin&back=admin",
+    );
   });
 });
 
@@ -596,6 +660,14 @@ function homePageDom(): void {
 
 function homeFrame(): HTMLIFrameElement {
   return document.querySelector<HTMLIFrameElement>("#rc-search-root iframe[data-rc-search-home]") as HTMLIFrameElement;
+}
+
+/**
+ * Puts the page at `path` and its search state into the history entry — the
+ * carrier since 2.0.0. A state in the address is only read for old links.
+ */
+function carriedState(search: string, path = "/home"): void {
+  window.history.replaceState({ [STATE_KEY]: search }, "", path);
 }
 
 /** Replaces the frame's window so that postMessage becomes observable. */
@@ -736,7 +808,7 @@ describe("Loader: filling the main area", () => {
 });
 
 describe("Loader: mirroring the address of the page", () => {
-  it("writes the state of the frame into the address, without a history entry", () => {
+  it("writes the state of the frame into the history entry, without a history entry", () => {
     homePageDom();
     const loader = start();
     loader.open("invoice");
@@ -751,11 +823,13 @@ describe("Loader: mirroring the address of the page", () => {
       }),
     );
 
-    const params = new URLSearchParams(window.location.search);
-    expect(params.get("q")).toBe("invoice");
-    expect(params.get("rooms")).toBe("r1");
-    expect(params.get("sort")).toBe("relevance");
-    // No entry per keystroke: the loader replaces the address.
+    const carried = new URLSearchParams(readCarried(window.history));
+    expect(carried.get("q")).toBe("invoice");
+    expect(carried.get("rooms")).toBe("r1");
+    expect(carried.get("sort")).toBe("relevance");
+    // 2.0.0: none of it stands in the address.
+    expect(window.location.search).toBe("");
+    // No entry per keystroke: the loader replaces the entry.
     expect(window.history.length).toBe(before);
   });
 
@@ -774,7 +848,8 @@ describe("Loader: mirroring the address of the page", () => {
       }),
     );
 
-    expect(window.location.search).toContain("q=invoice");
+    expect(readCarried(window.history)).toBe("q=invoice");
+    expect(window.location.search).toBe("");
     expect(window.history.length).toBeGreaterThan(before);
   });
 
@@ -792,18 +867,20 @@ describe("Loader: mirroring the address of the page", () => {
       }),
     );
 
-    expect(window.location.search).toBe("");
+    expect(readCarried(window.history)).toBe("");
   });
 
   it("passes the view from the address on to the frame (reload)", async () => {
     // A reload of the client page with ?view=admin must restore the administration view
-    // in the frame (orchestrator, 02.12.2026).
+    // in the frame (orchestrator, 02.12.2026). `view` is no content and stays in
+    // the address; the search state beside it rides in the history entry.
     homePageDom();
-    window.history.replaceState(null, "", "/home?q=invoice&view=admin");
+    window.history.replaceState({ [STATE_KEY]: "q=invoice" }, "", "/home?view=admin");
     const loader = start();
     loader.setConfig({ displayMode: "home", enterBehavior: "takeover" });
 
     await vi.waitFor(() => expect(homeFrame()?.getAttribute("src")).toContain("view=admin"));
+    expect(homeFrame()?.getAttribute("src")).not.toContain("invoice");
   });
 
   it("carries the view from the frame into the address", () => {
@@ -822,16 +899,18 @@ describe("Loader: mirroring the address of the page", () => {
     );
 
     expect(new URLSearchParams(window.location.search).get("view")).toBe("admin");
+    expect(new URLSearchParams(window.location.search).get("q")).toBeNull();
+    expect(readCarried(window.history)).toBe("q=invoice&view=admin");
   });
 
-  it("passes back and forward from the address on to the frame", () => {
+  it("passes back and forward from the history entry on to the frame", () => {
     homePageDom();
     const loader = start();
     loader.open("First");
     const frame = homeFrame();
     const seen = watchFrameMessages(frame);
 
-    window.history.replaceState(null, "", "/home?q=Second&authors=mira");
+    carriedState("q=Second&authors=mira");
     window.dispatchEvent(new PopStateEvent("popstate"));
 
     expect(seen).toContainEqual({ type: "rc-search:state", search: "q=Second&authors=mira", generation: 1 });
@@ -839,15 +918,14 @@ describe("Loader: mirroring the address of the page", () => {
 
   it("carries the mark of the free person input through the main area", () => {
     // K-018: the mark stands at the author value, not in an address key of its
-    // own — the loader only lets known keys through and
-    // would discard a new one.
+    // own — the search state is written with the same names it always had.
     homePageDom();
     const loader = start();
     loader.open("invoice");
     const frame = homeFrame();
     const seen = watchFrameMessages(frame);
 
-    window.history.replaceState(null, "", "/home?q=invoice&authors=%7Emrs-synth,anna");
+    carriedState("q=invoice&authors=%7Emrs-synth,anna");
     window.dispatchEvent(new PopStateEvent("popstate"));
 
     expect(seen).toContainEqual({ type: "rc-search:state", search: "q=invoice&authors=%7Emrs-synth%2Canna", generation: 1 });
@@ -862,9 +940,10 @@ describe("Loader: mirroring the address of the page", () => {
     loader.open("invoice");
     const frame = homeFrame();
 
-    window.history.replaceState(null, "", "/home?q=First");
+    window.history.replaceState(null, "", "/home");
+    carriedState("q=First");
     window.dispatchEvent(new PopStateEvent("popstate"));
-    expect(window.location.search).toContain("q=First");
+    expect(readCarried(window.history)).toBe("q=First");
 
     window.dispatchEvent(
       new MessageEvent("message", {
@@ -874,7 +953,7 @@ describe("Loader: mirroring the address of the page", () => {
       }),
     );
 
-    expect(window.location.search, "the old message does not write").toContain("q=First");
+    expect(readCarried(window.history), "the old message does not write").toBe("q=First");
 
     // A message of the current generation takes effect.
     window.dispatchEvent(
@@ -884,17 +963,42 @@ describe("Loader: mirroring the address of the page", () => {
         source: frame.contentWindow,
       }),
     );
-    expect(window.location.search).toContain("q=Third");
+    expect(readCarried(window.history)).toBe("q=Third");
+  });
+
+  it("puts the state back when the client replaced the entry while booting", async () => {
+    // Measured 09.12.2026: Rocket.Chat's client writes its own state into the
+    // entry while it boots, so the entry the loader had just equipped carries no
+    // search anymore — a reload or a step back would lose it.
+    homePageDom();
+    carriedState("q=invoice");
+    const loader = start({ fetchConfig: async () => ({ displayMode: "home" }) });
+    expect(readCarried(window.history)).toBe("q=invoice");
+
+    // The client replaces the entry's state; the address stays as it is.
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    expect(readCarried(window.history), "the state is gone").toBe("");
+
+    // The next DOM wave brings it back.
+    document.body.appendChild(document.createElement("div"));
+    await vi.waitFor(() => expect(readCarried(window.history)).toBe("q=invoice"));
+    expect(loader.config.displayMode).toBe("home");
   });
 
   it("opens a shared link with all filters in the frame", () => {
     homePageDom();
+    // An old link: the state stands in the address, is taken once and moves into
+    // the history entry (2.0.0).
     window.history.replaceState(null, "", "/home?q=invoice&rooms=r1&has=file&sort=relevance");
     start({ fetchConfig: async () => ({ displayMode: "home" }) });
 
-    expect(decodeURIComponent(homeFrame().getAttribute("src") ?? "")).toContain(
-      "q=invoice&rooms=r1&has=file&sort=relevance&embed=home",
-    );
+    expect(readCarried(window.history)).toBe("q=invoice&rooms=r1&has=file&sort=relevance");
+    expect(window.location.search).toBe("");
+    const src = decodeURIComponent(homeFrame()?.getAttribute("src") ?? "");
+    expect(src, "the frame address carries no term").not.toContain("invoice");
+    const seen = watchFrameMessages(homeFrame());
+    homeFrame().dispatchEvent(new Event("load"));
+    expect(seen.some((message) => (message as { search?: string }).search === "q=invoice&rooms=r1&has=file&sort=relevance")).toBe(true);
   });
 
   it("hands the login to the home frame", async () => {
@@ -916,7 +1020,7 @@ describe("Loader: mirroring the address of the page", () => {
   });
 
   it("redeems a shared link even when the anchor is only drawn later", async () => {
-    // Reload of a shared link: the address carries the state, the
+    // Reload of a shared link: the state was taken into the history entry, the
     // start page is however not yet drawn at first sight. The loader
     // holds on to the intention instead of dropping the link (ticket K-015).
     window.history.replaceState(null, "", "/home?q=invoice&rooms=r1&sort=relevance");
@@ -931,9 +1035,12 @@ describe("Loader: mirroring the address of the page", () => {
     document.body.appendChild(anchor);
 
     await vi.waitFor(() => {
-      const src = decodeURIComponent(homeFrame()?.getAttribute("src") ?? "");
-      expect(src).toContain("q=invoice&rooms=r1&sort=relevance&embed=home");
+      expect(homeFrame(), "the frame stands").not.toBeNull();
     });
+    expect(readCarried(window.history)).toBe("q=invoice&rooms=r1&sort=relevance");
+    const seen = watchFrameMessages(homeFrame());
+    homeFrame().dispatchEvent(new Event("load"));
+    expect(seen.some((message) => (message as { search?: string }).search === "q=invoice&rooms=r1&sort=relevance")).toBe(true);
     expect(document.querySelector(`[${OVERLAY_ATTR}]`)).toBeNull();
   });
 });
@@ -979,11 +1086,12 @@ describe("Loader: home ends the search (K-032)", () => {
     expect(homeFrame()).toBeNull();
 
     // Back to the entry with the search state: the loader restores the frame
-    // from the address.
-    window.history.replaceState(null, "", "/home?q=invoice");
+    // from the history entry.
+    carriedState("q=invoice");
     window.dispatchEvent(new PopStateEvent("popstate"));
 
-    expect(decodeURIComponent(homeFrame()?.getAttribute("src") ?? "")).toContain("q=invoice&embed=home");
+    expect(homeFrame(), "the frame stands").not.toBeNull();
+    expect(readCarried(window.history)).toBe("q=invoice");
   });
 
   it("the back-to-home arrow takes the frame out and clears the address", async () => {
@@ -1025,7 +1133,7 @@ describe("Loader: home ends the search (K-032)", () => {
     );
 
     expect(homeFrame(), "the frame stays").not.toBeNull();
-    expect(window.location.search).toBe("?q=invoice");
+    expect(readCarried(window.history)).toBe("q=invoice");
   });
 
   it("a navigation to another page does not end the search in the main area", () => {
@@ -1163,11 +1271,13 @@ describe("Loader: return from a channel (K-057)", () => {
 
     // Back to the entry with the search state. The client draws the
     // start page still during the event, so the anchor already stands.
-    window.history.replaceState(null, "", "/home?q=invoice");
+    carriedState("q=invoice");
     window.dispatchEvent(new PopStateEvent("popstate"));
     await settle();
 
-    expect(frameSrc(), "the frame loads the search from the address").toContain("q=invoice&embed=home");
+    expect(homeFrame(), "the frame loads the search from the entry").not.toBeNull();
+    expect(readCarried(window.history)).toBe("q=invoice");
+    expect(frameSrc(), "the frame address carries no term").not.toContain("invoice");
   });
 
   it("the return loads the search even when the anchor is only drawn afterwards", async () => {
@@ -1182,13 +1292,14 @@ describe("Loader: return from a channel (K-057)", () => {
     goHome();
 
     // Here the event comes first, the anchor (Layout_Home_Body) afterwards.
-    window.history.replaceState(null, "", "/home?q=invoice");
+    carriedState("q=invoice");
     window.dispatchEvent(new PopStateEvent("popstate"));
     expect(document.querySelector("#rc-search-root"), "the anchor is still missing").toBeNull();
     homePageDom();
     await settle();
 
-    expect(frameSrc(), "the waiting state is redeemed").toContain("q=invoice&embed=home");
+    expect(homeFrame(), "the waiting state is redeemed").not.toBeNull();
+    expect(frameSrc()).not.toContain("invoice");
   });
 });
 

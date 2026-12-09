@@ -279,6 +279,16 @@
   text-align: start;
 }
 
+/* A link whose target stands in no delivered message (DSFA R5): the label stays
+ * text. The target is echoed beside it when the label does not already spell it
+ * out, so a click is never needed to learn where the answer pointed. */
+.rcs-agurl {
+  margin-inline-start: 4px;
+  color: var(--rcs-muted);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
 /* Citation numbers: small and clickable, as in the design. A calm grey surface with a
  * grey border instead of a blue glow (K-033); the number itself carries the
  * text colour of the page. */

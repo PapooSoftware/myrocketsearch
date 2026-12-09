@@ -18,7 +18,17 @@ import type { AuthService, UserContext } from "../auth/user.ts";
 import { ERROR_CODES, HttpError } from "../http/errors.ts";
 import { perKeyLimiter } from "../http/limiter.ts";
 import { countNewForSaved, MAX_COUNT_ENTRIES, type CountClient, type SavedCount } from "./counts.ts";
-import { SAVED_LIMIT, summaryOf, type SavedListItem, type SavedStore } from "./store.ts";
+import type { PendingAgents } from "./pending.ts";
+import {
+  SAVED_LIMIT,
+  agentExpiredAt,
+  summaryOf,
+  type SavedAgent,
+  type SavedCitation,
+  type SavedListItem,
+  type SavedStore,
+} from "./store.ts";
+import type { MessageSource } from "../search/context.ts";
 import { parseScope, scopeKey } from "./state.ts";
 
 export interface SavedRoutesOptions {
@@ -27,11 +37,28 @@ export interface SavedRoutesOptions {
   auth: Pick<AuthService, "resolveUser">;
   store: SavedStore;
   /**
+   * The slot the last agent run waits in (2.0.0 point 1). The click on
+   * "Save search" moves it into the entry; without a slot the search alone is
+   * stored.
+   */
+  pending?: PendingAgents;
+  /**
+   * The period after which an entry loses its agent history (2.0.0 point 2),
+   * read per request so that a change in the administration needs no restart.
+   * Missing or 0 keeps every history until the person deletes it.
+   */
+  agentRetentionDays?: () => number;
+  /**
+   * Where the cited messages are looked up when an entry is opened (2.0.0 point
+   * 3). Without it nothing can be proven and the answer text stays withheld.
+   */
+  messages?: MessageSource;
+  /**
    * Counter "what is new". Without it the list stands without numbers — that
    * way trial runs and the start without a search index stay valid.
    */
   counts?: { client: CountClient; alias: string };
-  /** Testable: the clock of the cache. */
+  /** Testable: the clock of the cache — and of the retention period (2.0.0). */
   now?: () => number;
   report?: (message: string, error: unknown) => void;
 }
@@ -44,7 +71,84 @@ export interface SavedListedItem extends SavedListItem {
   fixedPeriod?: boolean;
 }
 
+/**
+ * The answer as the read path delivers it (2.0.0 point 3): the text is missing
+ * when at least one source is gone, and `sourcesUnavailable` says why.
+ */
+export interface SavedAgentReply {
+  question: string;
+  answer?: string;
+  citations: SavedCitation[];
+  at: string;
+  sourcesUnavailable?: true;
+}
+
+/**
+ * Checks the sources of a stored answer against the index and the person's
+ * current rights (2.0.0 point 3).
+ *
+ * A stored answer may repeat what a message said. If that message is gone, or if
+ * the person may no longer read its room, the text is not delivered: the question
+ * stays, the notice says that the sources are no longer available, and only the
+ * sources that are still readable are listed. Which one vanished is not said —
+ * that alone could tell the person something about a foreign room or a deleted
+ * message.
+ *
+ * The check is the same as the search's: the message must exist (which also drops
+ * the senders the person blocked, src/search/context.ts) and its room must lie in
+ * `allowedRoomIds`. Nothing to check counts as not checked: without a message
+ * store, and for an answer that names no source at all, the text stays where it
+ * is. The run therefore only hands over answers that name a source.
+ */
+async function checkedAgent(
+  agent: SavedAgent,
+  user: UserContext,
+  messages: MessageSource | undefined,
+  report?: (message: string, error: unknown) => void,
+): Promise<SavedAgentReply> {
+  const withheld = (citations: SavedCitation[]): SavedAgentReply => ({
+    question: agent.question,
+    citations,
+    at: agent.at,
+    sourcesUnavailable: true,
+  });
+  if (messages === undefined || agent.citations.length === 0) return withheld([]);
+
+  const blocked = user.blockedUserIds !== undefined && user.blockedUserIds.size > 0 ? [...user.blockedUserIds] : undefined;
+  // The same message may be cited under several numbers: look it up once.
+  const queue = [...new Set(agent.citations.map((citation) => citation.id))];
+  /** `true` readable, `false` gone or no longer readable. */
+  const readable = new Map<string, boolean>();
+  let failure: unknown;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const id = queue.shift();
+      if (id === undefined) return;
+      try {
+        const found = await messages.findMessage(id, blocked);
+        readable.set(id, found !== undefined && user.allowedRoomIds.has(found.rid));
+      } catch (error) {
+        // A failing store proves nothing for this id — but the operation has to
+        // see the cause, otherwise an index outage looks like "source deleted".
+        failure ??= error;
+        readable.set(id, false);
+      }
+    }
+  };
+  // Bounded: one answer may name up to ~150 messages, and every open asks again.
+  await Promise.all(Array.from({ length: Math.min(SOURCE_CHECK_CONCURRENCY, queue.length) }, worker));
+  if (failure !== undefined) report?.("checking the sources of a saved answer failed", failure);
+  if ([...readable.values()].every((state) => state)) return agent;
+  return withheld(agent.citations.filter((citation) => readable.get(citation.id) === true));
+}
+
 /** The same limit as the search (src/search/routes.ts). */
+/**
+ * How many source lookups of one opened answer run at once (2.0.0 point 3). An
+ * answer may name up to ~150 messages and every open asks again; the bound keeps
+ * one click from firing them all into the store at the same instant.
+ */
+const SOURCE_CHECK_CONCURRENCY = 8;
 const SAVED_RATE_MAX = 120;
 const SAVED_RATE_WINDOW_MS = 60_000;
 /** Length of an entry id; it comes from the store and is a UUID. */
@@ -59,6 +163,18 @@ function stateOf(body: unknown): ReturnType<typeof parseScope> {
   const state = (body as { state?: unknown }).state;
   if (state === undefined) throw new HttpError(400, "state is required.", ERROR_CODES.invalidField);
   return parseScope(state);
+}
+
+/**
+ * Does the click ask for the agent answer it is showing? A modified client can
+ * send `true` without a run — there is then no slot and nothing happens, so the
+ * flag decides nothing on its own.
+ */
+function agentWanted(body: unknown): boolean {
+  const value = (body as { agent?: unknown }).agent;
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") throw new HttpError(400, "agent must be true or false.", ERROR_CODES.invalidField);
+  return value;
 }
 
 function idOf(value: string): string {
@@ -165,12 +281,31 @@ export function registerSavedRoutes(app: FastifyInstance, options: SavedRoutesOp
     });
   };
 
+  /**
+   * The entry as the read path delivers it: without a history past its period
+   * (2.0.0 point 2). What the person then sees is the search; the history is
+   * gone, question included.
+   */
+  const visible = <T extends { agent?: unknown }>(entry: T, days: number, now: Date): T => {
+    if (entry.agent === undefined || days <= 0) return entry;
+    // The list carries only question and time; the check reads `at` alone.
+    if (!agentExpiredAt(entry.agent as { at: string }, days, now)) return entry;
+    const copy = { ...entry };
+    delete copy.agent;
+    return copy;
+  };
+
+  const retention = (): number => Math.max(0, options.agentRetentionDays?.() ?? 0);
+
   app.get(`${options.basePath}/api/saved`, async (request, reply) => {
     const user = await options.auth.resolveUser(request.headers, request.ip);
     if (!allowRead(user.userId)) throw new HttpError(429, "Too many saved search requests; please wait a moment.", ERROR_CODES.rateLimited);
     // Person-related: no cache, not even heuristically in the browser.
     reply.header("cache-control", "no-store");
-    return { entries: await withCounts(user, options.store.list(user.userId, SAVED_LIMIT)) };
+    const days = retention();
+    const now = new Date(options.now?.() ?? Date.now());
+    const entries = options.store.list(user.userId, SAVED_LIMIT).map((entry) => visible(entry, days, now));
+    return { entries: await withCounts(user, entries) };
   });
 
   app.get(`${options.basePath}/api/saved/:id`, async (request, reply) => {
@@ -181,14 +316,32 @@ export function registerSavedRoutes(app: FastifyInstance, options: SavedRoutesOp
     if (entry === undefined) throw new HttpError(404, "The entry does not exist.", ERROR_CODES.savedSearchNotFound);
     // Only here stands the response text; the list does not carry it along.
     reply.header("cache-control", "no-store");
-    return { entry };
+    const shown = visible(entry, retention(), new Date(options.now?.() ?? Date.now()));
+    if (shown.agent === undefined) return { entry: shown };
+    // The sources decide whether the text is still deliverable (2.0.0 point 3).
+    return { entry: { ...shown, agent: await checkedAgent(shown.agent, user, options.messages, options.report) } };
   });
 
   app.post(`${options.basePath}/api/saved`, async (request, reply) => {
     const user = await options.auth.resolveUser(request.headers, request.ip);
     if (!allowWrite(user.userId)) throw new HttpError(429, "Too many saves; please wait a moment.", ERROR_CODES.rateLimited);
     reply.header("cache-control", "no-store");
-    return { entry: summaryOf(options.store.save(user.userId, stateOf(request.body))) };
+    const scope = stateOf(request.body);
+    // The click names what it has on screen; content never travels with it
+    // (2.0.0 point 1). A slot of another scope finds no match and stays.
+    const wanted = agentWanted(request.body);
+    const content = wanted ? options.pending?.take(user.userId, scope) : undefined;
+    if (content === undefined) return { entry: summaryOf(options.store.save(user.userId, scope)) };
+    // The click starts the retention period, not the run.
+    const at = new Date(options.now?.() ?? Date.now()).toISOString();
+    try {
+      return { entry: summaryOf(options.store.attachAgent(user.userId, scope, { ...content, at })) };
+    } catch (error) {
+      // The store could not write (lock, disk). Give the run back instead of
+      // losing it: the person sees the failure and a retry can still save it.
+      options.pending?.put(user.userId, scope, content);
+      throw error;
+    }
   });
 
   // "All seen": the click on the entry sets the timestamp and the number

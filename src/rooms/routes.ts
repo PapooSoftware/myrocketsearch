@@ -15,7 +15,7 @@ import type { Db } from "mongodb";
 import type { AuthService, DirectRoomLabel, UserContext } from "../auth/user.ts";
 import { ROOM_COLLECTION } from "../auth/user.ts";
 import { ERROR_CODES, HttpError } from "../http/errors.ts";
-import { countParam, MAX_OFFSET } from "../http/params.ts";
+import { bodyOf, bodyOnly, countParam, FILTER_BODY_LIMIT, MAX_OFFSET } from "../http/params.ts";
 import { personLabel, USERNAMES_ONLY, type DisplayNames } from "../users/names.ts";
 
 export interface RoomInfo {
@@ -327,15 +327,16 @@ export interface RoomRoutesOptions {
 }
 
 export function registerRoomRoutes(app: FastifyInstance, options: RoomRoutesOptions): void {
-  app.get(`${options.basePath}/api/rooms`, async (request, reply) => {
+  app.post(`${options.basePath}/api/rooms`, { bodyLimit: FILTER_BODY_LIMIT }, async (request, reply) => {
     // Person-related (only rooms of the requesting person) — like the people
     // suggestions the answer does not belong in a cache.
     void reply.header("cache-control", "no-store");
     const user = await options.auth.resolveUser(request.headers, request.ip);
     if (!options.rooms) throw new HttpError(503, "The room list is not available in this role.", ERROR_CODES.roleUnavailable);
-    const query = (request.query as Record<string, unknown>).q;
+    const body = bodyOf(request.body);
+    const query = body.q;
     if (query !== undefined && typeof query !== "string") throw new HttpError(400, "q must be text.", ERROR_CODES.invalidField);
-    const ids = (request.query as Record<string, unknown>).ids;
+    const ids = body.ids;
     if (ids !== undefined && typeof ids !== "string") throw new HttpError(400, "ids must be text.", ERROR_CODES.invalidField);
     if (ids !== undefined) {
       // Fixed ids: the chip in the filter needs the name of a room that does
@@ -351,13 +352,13 @@ export function registerRoomRoutes(app: FastifyInstance, options: RoomRoutesOpti
     }
     const text = (query ?? "").trim();
     if (text.length > MAX_QUERY) throw new HttpError(400, `q may have at most ${MAX_QUERY} characters.`, ERROR_CODES.invalidField);
-    const limit = countParam((request.query as Record<string, unknown>).limit, {
+    const limit = countParam(body.limit, {
       name: "limit",
       min: 1,
       max: MAX_LIMIT,
       fallback: DEFAULT_LIMIT,
     });
-    const offset = countParam((request.query as Record<string, unknown>).offset, {
+    const offset = countParam(body.offset, {
       name: "offset",
       min: 0,
       max: MAX_OFFSET,
@@ -376,5 +377,9 @@ export function registerRoomRoutes(app: FastifyInstance, options: RoomRoutesOpti
       return { rooms, next: offset + limit };
     }
     return { rooms };
+  });
+
+  app.get(`${options.basePath}/api/rooms`, async () => {
+    throw bodyOnly();
   });
 }

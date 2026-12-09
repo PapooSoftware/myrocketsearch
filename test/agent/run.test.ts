@@ -1132,3 +1132,83 @@ describe("Agent loop: context of the current search (K-031)", () => {
     expect(decoded.messages[0]?.text).not.toContain("<untrusted-messages");
   });
 });
+
+describe("The URLs of the messages delivered in this run (DSFA R5)", () => {
+  it("names the addresses of a tool result, before the answer that uses them", async () => {
+    // The panel keeps every link clickable that the service named here. The
+    // order matters: the announcement has to stand before the text, otherwise the
+    // answer renders the link as text and never takes it back.
+    const { chat } = scripted([
+      [searchCall("Plan"), { type: "done", finishReason: "tool_calls" }],
+      [{ type: "text", text: "The plan lives here: https://intranet.example/plan [1]." }, { type: "done" }],
+    ]);
+    const { tools, roomTypes } = kitchen({ hits: [hit("m1", "Plan: https://intranet.example/plan")] });
+    const events = await collect(
+      runAgent({ question: "Where is the plan?", user, settings, tools, roomTypes, chat }),
+    );
+
+    const announcement = events.findIndex((event) => event.type === "links");
+    expect(announcement, "no links event").toBeGreaterThanOrEqual(0);
+    expect(events[announcement]).toEqual({ type: "links", urls: ["https://intranet.example/plan"] });
+    expect(announcement).toBeLessThan(events.findIndex((event) => event.type === "text"));
+  });
+
+  it("names the addresses of the context block first", async () => {
+    // The hits the person sees stand as the first block in the question; their
+    // addresses are delivered just as the tool results are.
+    const { chat } = scripted([[{ type: "text", text: "Noted." }, { type: "done" }]]);
+    const { tools, roomTypes } = kitchen();
+    const events = await collect(
+      runAgent({
+        question: "What stands in the note?",
+        user,
+        settings,
+        tools,
+        roomTypes,
+        chat,
+        context: [{ id: "m9", rid: "channel", text: "Note: https://intranet.example/notiz" }],
+      }),
+    );
+
+    expect(events[0]).toEqual({ type: "links", urls: ["https://intranet.example/notiz"] });
+  });
+
+  it("stays silent when no delivered message carries an address", async () => {
+    // A links event without an address would be noise on every run; the panel
+    // treats a missing event as "nothing may be clickable".
+    const { chat } = scripted([
+      [searchCall("Invoice"), { type: "done", finishReason: "tool_calls" }],
+      [{ type: "text", text: "The invoice is paid [1]." }, { type: "done" }],
+    ]);
+    const { tools, roomTypes } = kitchen();
+    const events = await collect(runAgent({ question: 'Paid?', user, settings, tools, roomTypes, chat }));
+
+    expect(events.filter((event) => event.type === "links")).toEqual([]);
+  });
+});
+
+describe("The URLs of the delivered messages in simple mode (DSFA R5)", () => {
+  it("announces the addresses of the one search result", async () => {
+    // Without tool support the run searches once and answers from the best hits.
+    // That path builds its own prompt, so it needs its own announcement —
+    // otherwise a provider without tools would answer with nothing clickable.
+    const { chat } = scripted([[{ type: "text", text: "The plan lives in https://intranet.example/plan [1]." }, { type: "done" }]]);
+    const { tools, roomTypes } = kitchen({ hits: [hit("m1", "Plan: https://intranet.example/plan")] });
+    const events = await collect(
+      runAgent({
+        question: "Where is the plan?",
+        user,
+        settings,
+        tools,
+        roomTypes,
+        chat,
+        supportsTools: false,
+      }),
+    );
+
+    const announcement = events.findIndex((event) => event.type === "links");
+    expect(announcement, "no links event in simple mode").toBeGreaterThanOrEqual(0);
+    expect(events[announcement]).toEqual({ type: "links", urls: ["https://intranet.example/plan"] });
+    expect(announcement).toBeLessThan(events.findIndex((event) => event.type === "text"));
+  });
+});

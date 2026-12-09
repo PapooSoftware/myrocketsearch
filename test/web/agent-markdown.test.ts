@@ -6,7 +6,12 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { citationFromHref, linkCitations, splitCode } from "../../web/app/agent/markdown.ts";
+import {
+  allowedTarget,
+  citationFromHref,
+  linkCitations,
+  splitCode,
+} from "../../web/app/agent/markdown.ts";
 
 describe("Citation numbers in the answer", () => {
   it("turns a number with a source into a link", () => {
@@ -77,5 +82,39 @@ describe("Citation numbers in the answer", () => {
     // exactly that; the cleanup sits in the renderer now.
     const source = "See <https://example.invalid/x> and List<String>.";
     expect(linkCitations(source, new Set())).toBe(source);
+  });
+});
+
+describe("Which links may stay clickable (DSFA R5)", () => {
+  // The set is the extractor's output (src/agent/links.ts); mailto only stands
+  // here to show that the decision is pure membership and asks nothing about the
+  // scheme — the extractor is what keeps every non-http target out.
+  const delivered = new Set(["https://intranet.example/plan", "mailto:plan@intranet.example"]);
+
+  it("allows a target that stands verbatim in a delivered message", () => {
+    expect(allowedTarget("https://intranet.example/plan", delivered)).toBe(true);
+    expect(allowedTarget("mailto:plan@intranet.example", delivered)).toBe(true);
+  });
+
+  it("refuses a target with an appended parameter", () => {
+    // The model may cite the message and decorate the address: the decoration is
+    // its own invention, and a click would carry it to a host we cannot control.
+    expect(allowedTarget("https://intranet.example/plan?utm_source=chat", delivered)).toBe(false);
+    expect(allowedTarget("https://intranet.example/plan#top", delivered)).toBe(false);
+  });
+
+  it("refuses a look-alike domain", () => {
+    expect(allowedTarget("https://intranet.example.evil.test/plan", delivered)).toBe(false);
+    expect(allowedTarget("https://intranet-example.test/plan", delivered)).toBe(false);
+  });
+
+  it("refuses a target when no message was delivered", () => {
+    expect(allowedTarget("https://intranet.example/plan", new Set())).toBe(false);
+  });
+
+  it("refuses a relative target and a target without a value", () => {
+    expect(allowedTarget("/rc-search/app/", delivered)).toBe(false);
+    expect(allowedTarget("#rcs-cite-1", delivered)).toBe(false);
+    expect(allowedTarget(undefined, delivered)).toBe(false);
   });
 });

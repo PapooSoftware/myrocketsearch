@@ -61,6 +61,7 @@ const GROUP_TITLES: Readonly<Record<string, string>> = {
   ui: "Interface and loader",
   filters: "Filters",
   agent: "Agent",
+  saved: "Saved searches",
   privacy: "Privacy",
 };
 

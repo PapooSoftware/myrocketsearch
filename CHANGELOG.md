@@ -32,6 +32,118 @@ at least the minor version.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-09
+
+### Breaking
+
+- **The public HTTP API changed incompatibly.** Search, suggestions, export,
+  context, rooms, users and the header room list take their parameters in a
+  POST body; a GET answers **405**. Clients that call these endpoints directly
+  (scripts, integrations) must switch to POST — the web interface and
+  Rocket.Chat need nothing. That is why this release is 2.0.0 and not 1.2.0.
+  Details under Changed and in `docs/security.md`.
+
+### Added
+
+- An agent answer survives a lost connection. In production the answer broke with
+  `net::ERR_NETWORK_CHANGED` as soon as the network was gone for a moment (Wi-Fi
+  switch, VPN, laptop wake-up). A run is no longer tied to its HTTP connection: it
+  buffers its events in memory (each with a sequence number in the SSE `id:`
+  line), and `GET /api/agent/runs/:id/events?after=<seq>` continues the same run —
+  no second question to the model, no second daily request, no lost or doubled
+  text. The id travels in the `x-agent-run` header of the `POST /api/agent`
+  answer; only its owner may use it (404 for anyone else). While the connection is
+  gone the view shows the note `agent.paused` in the panel (no error), retries
+  with backoff (1, 2, 4, 8, 15 s) and immediately when the browser reports
+  `online`, and gives up only when the run is gone (404/410) or after 60
+  attempts.
+- Saved searches lose their agent history after a period:
+  `saved.agentRetentionDays` (`RCSEARCH_SAVED_AGENT_RETENTION_DAYS`, default 30,
+  0 keeps it until the person deletes it). The period counts from the click; the
+  saved search itself stays. Enforced on every read and by an hourly sweep of the
+  store.
+- `agent.maxRunSeconds` (`RCSEARCH_AGENT_MAX_RUN_SECONDS`) sets the total time of
+  one agent run in the administration. The default stays 90 s; values are bounded
+  to 10 … 3600 s. Before, the 90 s were fixed in the code, and research across
+  many rooms against a slow model ran into them.
+
+### Changed
+
+- An agent answer links only where a delivered message links. Clickable are the
+  citation numbers `[n]` and those addresses that stand verbatim in the text of a
+  message the run delivered to the model — the tool results and the context block
+  the person was looking at. Every other link in the answer renders as text, with
+  its target echoed beside the label when the label does not spell it out, because
+  a click on it would follow the model's word alone (data protection review, risk
+  R5: prompt injection with exfiltration through links). The comparison is exact:
+  the address is normalised the way a browser normalises an href (host case, the
+  path of a bare host, percent-encoding), so another spelling of the same target
+  matches, while an appended parameter or a look-alike host does not. The service
+  names the permitted addresses in a new `links` event of the answer stream; the
+  client keeps a missing event as "nothing may be clicked". The event is part of
+  the documented protocol in [agent-backend.md](docs/agent-backend.md). A saved
+  conversation carries no delivered messages, so the links of a reopened answer
+  stay text as well. Autolinks count as links and go through the same check.
+- Every service of both compose templates rotates its Docker log: `json-file` with
+  `max-size: 10m` and `max-file: 10`, shared through one anchor. At the measured
+  rate of the first production installation (about 6.7 MB per day for `rc-search`)
+  that is roughly 15 days. Docker rotates by size, not by time, so the period
+  follows the volume — [operations.md](docs/operations.md) states the measurement,
+  the formula and the journald alternative for an exact time limit.
+- An agent history reaches a saved search only through the click on **Save
+  search**. A finished run waits in memory, keyed by the search it was asked in,
+  and the click moves it into the entry; the button is enabled by an agent answer
+  even without a term or a filter. An answer that names no source is not kept: its
+  text could never be checked again. Entries stored automatically before stay —
+  and fall under the check on open, so an old history without a source now opens
+  without its text.
+- A dropped agent history leaves the database file, not only the list: the store
+  works with `secure_delete` and truncates its write-ahead log after a sweep.
+- Opening a saved entry re-checks every cited message against the current index
+  and the reader's rights. If any source is gone or no longer readable, the
+  answer text is withheld — the entry shows the question and a notice ("sources
+  no longer available") and only the sources that are still readable, without
+  naming the vanished one.
+- An agent run is ended by an explicit stop, not by a closed connection:
+  `DELETE /api/agent/runs/:id`. Stop, collapsing the panel, Escape, a changed
+  search underneath and leaving the page send it (`keepalive`), so the behaviour
+  visible to a person is unchanged — but a network drop no longer aborts the run
+  at the provider, and the person stays "busy" until the run ends. The buffer is
+  in memory only, bounded to 4,000 frames and at most four readers per run; it is
+  given up at the next question or after three minutes, whichever comes first.
+  See `docs/agent-backend.md` section 3.1.
+- **Search parameters travel in a POST body, not in the address.** `GET
+  /api/search`, `/api/search/suggest`, `/api/search/export`,
+  `/api/context/:messageId`, `/api/rooms` and `/api/users/suggest` are POST
+  routes now; a `GET` on one of those paths answers 405 with a readable message.
+  Reason: a search term in an address is written into the access log of every web
+  server on the way — on the production proxy the log held every
+  `GET /rc-search/api/search?q=…` in plain text, while the consent behind this
+  service promises no content logs. (The data-protection review that asks for
+  this is `own/datenschutz/DSFA-AGENTsuche-RocketChat.md`; its formal approval
+  is still open and is not part of this release.) Rate limits, validation, `cache-control:
+  no-store` and the response shapes are unchanged, and the export still delivers
+  a file with the same name and the same `x-export-*` headers.
+- **The page keeps its search state in the browser, not in the address.** Reload,
+  forward and back still restore the search; the address now carries the display
+  mode only (`view`, `embed`, `back`). An old link with `?q=…` (bookmark, chat
+  message) still opens that search once, and the address is cleaned at the same
+  moment.
+
+### Removed
+
+- The setting `privacy.auditRetentionDays` is gone from the schema, the
+  administration and the reference. Nothing read it, and it pretended an audit log
+  the service never wrote. An installation that stored it still starts: the key is
+  named as retired and skipped on load, while a genuinely unknown key in the
+  settings table remains an error. A cached administration bundle that still
+  submits the key is answered with 200 and the key is dropped — the neighbouring
+  values of that request are saved, and the bundle no longer offers the field after
+  the next load.
+- The **Copy link** button in the header of the search page. The address no longer
+  contains the search, so a copied link would not have shared it. The per-message
+  link is unaffected.
+
 ## [1.1.1] - 2026-12-08
 
 ### Fixed

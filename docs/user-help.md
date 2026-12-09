@@ -106,8 +106,10 @@ after a failure it reads **Try again**. If your system is set to reduce motion,
 nothing loads by itself; only the button does. After a filter change or a click
 on **Refresh search** the list starts again at the first page.
 
-The address bar link contains the term and the filters. Sharing it shares
-exactly this hit list — but only with people who may see those messages.
+The address bar no longer carries the term or the filters. A link therefore does
+not share a search — since 2.0.0 the search page keeps its state inside the
+browser, so that no search term reaches the access log of a web server on the
+way. Sharing a hit still works through the link on the message itself.
 
 ## Exporting the hits
 
@@ -296,7 +298,8 @@ the agent view, saved searches and the administration as they stand.
 ## Limits
 
 - Opened directly without a login, the search page redirects to the Rocket.Chat
-  login; a shared link opens the same state after signing in.
+  login. An older shared link (`/home?q=…`) still opens that search once and the
+  address is cleaned at the same time; a fresh link carries no search.
 
 - Only indexed messages are searchable. New messages appear within seconds;
   after maintenance the index can lag briefly.
@@ -333,20 +336,35 @@ In the right-hand column, below the facets, there is a **Saved searches**
 block. A search lands there when you click **Save search** — a search alone does
 not. It stores the term, the filters and the sort order — at most the last 20 per
 person, the oldest drops out. Entries you saved before this behaviour stay in the
-list. Without a term and without a filter there is nothing to save, and the
-button stays off.
+list. Without a term and without a filter there is nothing to save: the button
+stays off. An agent answer counts on its own — with an answer on screen the
+button is on even without a term.
 
-An answer of the agent is attached to its entry without a click: after a run the
-entry carries the small agent mark, and the finished round comes back when you
-open it.
+An agent answer is stored by the same click, and only by it. As long as the answer
+stands in the panel, **Save search** takes it along with the question and the
+sources; a run by itself writes nothing, and a restart of the service between the
+answer and the click saves the search alone. An answer that names no source is not
+stored at all — its text could never be checked against the messages it may
+repeat. A second click on the same search does not attach the answer a second
+time, and "New conversation" in the panel ends the offer. The stored answer is
+bound to your reading rights: when you open the entry, the service checks every
+cited message against what you may read today. If any of them is gone or no longer
+readable, the answer text is not delivered — the entry then shows the question
+with a notice instead of the text, and only the sources that are still readable.
+The stored search itself stays untouched.
+
+A stored answer keeps for 30 days, counted from the click; after that the entry
+loses its answer and the question with it, and the saved search stays. The
+administration can change the period or switch it off (`saved.agentRetentionDays`,
+0 keeps it until you delete it). "Delete answer" drops it at once, and the text
+leaves the database file, not only the list.
 
 Each entry shows the term, the filters as short chips, the time ("2 hours ago")
 and a small mark when an agent answer belongs to it. An entry without a term is
 named by the first words of the question it was asked with, shortened with "…";
 "Without search term" stands only on an entry that has neither a term nor a
 question. A click opens that state:
-term and filters are back in the address and the field, and the hits are
-today's. **Refresh search** reloads hits and facets with exactly that state. If an
+term and filters are back in the field, and the hits are today's. **Refresh search** reloads hits and facets with exactly that state. If an
 agent answer belongs to the entry, it appears above the list as a finished round
 with its source numbers; "Ask again" sends the same question once more. The
 cross on the entry deletes it, "Delete answer" only the answer and leaves the

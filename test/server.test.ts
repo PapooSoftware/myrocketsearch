@@ -239,7 +239,12 @@ describe("agent routes in the service", () => {
     const config = await app.inject({ url: "/rc-search/api/agent/config", headers });
     expect(config.statusCode).toBe(200);
     expect(config.json()).toEqual({ enabled: false });
-    const run = await app.inject({ method: "POST", url: "/rc-search/api/agent", headers, payload: { question: "x" } });
+    const run = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/agent",
+      headers,
+      payload: { question: "x" },
+    });
     expect(run.statusCode, "the role registers the route, the switch decides the answer").toBe(404);
     await app.close();
   });
@@ -672,8 +677,9 @@ describe("session token for the person suggestions (K-012)", () => {
     const token = (session.json() as { token: string }).token;
     expect(token.startsWith("rcs1."), "the exchange delivers the own token").toBe(true);
 
-    const suggest = await app.inject({
-      url: "/rc-search/api/users/suggest?q=mi",
+    const suggest = await app.inject({ method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "q": "mi" },
       headers: { "x-user-id": "user-1", "x-auth-token": token },
     });
     expect(suggest.statusCode, "the person suggestions accept the same token as the search").toBe(200);
@@ -683,8 +689,9 @@ describe("session token for the person suggestions (K-012)", () => {
 
   it("still accepts the Rocket.Chat token as well", async () => {
     const app = build();
-    const suggest = await app.inject({
-      url: "/rc-search/api/users/suggest?q=mi",
+    const suggest = await app.inject({ method: "POST",
+      url: "/rc-search/api/users/suggest",
+      payload: { "q": "mi" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(suggest.statusCode).toBe(200);
@@ -739,8 +746,9 @@ describe("display name from the server options (K-044)", () => {
   async function answer(names: { useRealName: () => Promise<boolean> }) {
     const app = build(names);
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=invoice",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(200);

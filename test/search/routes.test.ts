@@ -47,10 +47,37 @@ function client(answer: unknown): SearchClient {
 
 const emptyAnswer = { hits: { total: { value: 0 }, hits: [] }, aggregations: {} };
 
-describe("GET /api/search (Task 4.2)", () => {
+describe("POST /api/search (Task 4.2)", () => {
+  it("the old GET form answers 405 instead of reading the query string", async () => {
+    // 2.0.0: the term travels in the body. A GET that still carries it must
+    // fail loudly — accepting it would keep writing the term into every access
+    // log on the way, which is exactly what the consent rules out.
+    const app = buildApp(client(emptyAnswer));
+    const response = await app.inject({
+      method: "GET",
+      url: "/rc-search/api/search?q=invoice",
+      headers: { "x-user-id": "user-1", "x-auth-token": "good" },
+    });
+    expect(response.statusCode).toBe(405);
+    expect(JSON.stringify(response.json())).not.toContain("invoice");
+    await app.close();
+  });
+
+  it("a body that is not an object answers 400", async () => {
+    const app = buildApp(client(emptyAnswer));
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: ["q=invoice"],
+      headers: { "x-user-id": "user-1", "x-auth-token": "good" },
+    });
+    expect(response.statusCode).toBe(400);
+    await app.close();
+  });
+
   it("without login the route answers 401", async () => {
     const app = buildApp(client(emptyAnswer));
-    const response = await app.inject({ method: "GET", url: "/rc-search/api/search?q=invoice" });
+    const response = await app.inject({ method: "POST", url: "/rc-search/api/search", payload: { "q": "invoice" } });
     expect(response.statusCode).toBe(401);
     await app.close();
   });
@@ -58,8 +85,9 @@ describe("GET /api/search (Task 4.2)", () => {
   it("a search with a valid login delivers the answer shape from the plan", async () => {
     const app = buildApp(client(emptyAnswer));
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=invoice",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(200);
@@ -78,8 +106,9 @@ describe("GET /api/search (Task 4.2)", () => {
     };
     const app = buildApp(spy, undefined, undefined, { typoTolerance: "AUTO" });
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=invoice",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(200);
@@ -90,8 +119,9 @@ describe("GET /api/search (Task 4.2)", () => {
   it("an unknown sort value yields 400", async () => {
     const app = buildApp(client(emptyAnswer));
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=invoice&sort=random",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice", sort: "random" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);
@@ -101,8 +131,9 @@ describe("GET /api/search (Task 4.2)", () => {
   it("an impossible date yields 400", async () => {
     const app = buildApp(client(emptyAnswer));
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?after=2026-13-40",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "after": "2026-13-40" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);
@@ -121,8 +152,9 @@ describe("GET /api/search (Task 4.2)", () => {
     };
     const app = buildApp(spy);
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=record&has=link",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "record", has: "link" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(200);
@@ -140,8 +172,9 @@ describe("GET /api/search (Task 4.2)", () => {
     };
     const app = buildApp(spy);
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=photo&has=bild",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "photo", has: "bild" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(200);
@@ -152,8 +185,9 @@ describe("GET /api/search (Task 4.2)", () => {
   it("an unknown has value still yields 400", async () => {
     const app = buildApp(client(emptyAnswer));
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=record&has=banana",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "record", has: "banana" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);
@@ -170,8 +204,9 @@ describe("GET /api/search (Task 4.2)", () => {
     };
     const app = buildApp(spy);
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=invoice&rooms=room-a,foreign-x",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice", rooms: "room-a,foreign-x" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(200);
@@ -184,7 +219,7 @@ describe("GET /api/search (Task 4.2)", () => {
   it("the context endpoint without a message source answers 503", async () => {
     const app = buildApp(client(emptyAnswer));
     const response = await app.inject({
-      method: "GET",
+      method: "POST",
       url: "/rc-search/api/context/m1",
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
@@ -218,8 +253,9 @@ describe("GET /api/search (Task 4.2)", () => {
   it("the context endpoint delivers the search words of the search line for the highlighting", async () => {
     const app = buildApp(client(emptyAnswer), undefined, undefined, contextSource());
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/context/m2?q=invoice%20in%3Aalpha",
+      method: "POST",
+      url: "/rc-search/api/context/m2",
+      payload: { "q": "invoice in:alpha" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(200);
@@ -233,7 +269,7 @@ describe("GET /api/search (Task 4.2)", () => {
   it("the context endpoint without q delivers no search words", async () => {
     const app = buildApp(client(emptyAnswer), undefined, undefined, contextSource());
     const response = await app.inject({
-      method: "GET",
+      method: "POST",
       url: "/rc-search/api/context/m2",
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
@@ -247,8 +283,9 @@ describe("GET /api/search (Task 4.2)", () => {
     // secretly mark half of the search line.
     const app = buildApp(client(emptyAnswer), undefined, undefined, contextSource());
     const response = await app.inject({
-      method: "GET",
-      url: `/rc-search/api/context/m2?q=${"a".repeat(513)}`,
+      method: "POST",
+      url: "/rc-search/api/context/m2",
+      payload: { "q": "a".repeat(513) },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);
@@ -256,7 +293,7 @@ describe("GET /api/search (Task 4.2)", () => {
   });
 });
 
-describe("GET /api/search/suggest (K-007)", () => {
+describe("POST /api/search/suggest (K-007)", () => {
   function queued(answers: unknown[]): { client: SearchClient; calls: Array<Record<string, unknown>> } {
     const calls: Array<Record<string, unknown>> = [];
     const queue = [...answers];
@@ -273,7 +310,11 @@ describe("GET /api/search/suggest (K-007)", () => {
 
   it("without login the route answers 401", async () => {
     const app = buildApp(client(emptyAnswer));
-    const response = await app.inject({ method: "GET", url: "/rc-search/api/search/suggest?q=invo" });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "invo" },
+    });
     expect(response.statusCode).toBe(401);
     await app.close();
   });
@@ -285,8 +326,9 @@ describe("GET /api/search/suggest (K-007)", () => {
     ]);
     const app = buildApp(c);
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search/suggest?q=invo",
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "invo" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(200);
@@ -298,8 +340,9 @@ describe("GET /api/search/suggest (K-007)", () => {
     const { client: c, calls } = queued([]);
     const app = buildApp(c);
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search/suggest?q=in",
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "in" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(200);
@@ -312,8 +355,9 @@ describe("GET /api/search/suggest (K-007)", () => {
     const { client: c, calls } = queued([]);
     const app = buildApp(c);
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search/suggest?q=invo&rooms=foreign-room",
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "invo", rooms: "foreign-room" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(200);
@@ -325,8 +369,9 @@ describe("GET /api/search/suggest (K-007)", () => {
   it("an unknown parameter yields 400", async () => {
     const app = buildApp(client(emptyAnswer));
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search/suggest?q=invo&author=foreign",
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "invo", author: "foreign" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);
@@ -336,8 +381,9 @@ describe("GET /api/search/suggest (K-007)", () => {
   it("a too long start yields 400", async () => {
     const app = buildApp(client(emptyAnswer));
     const response = await app.inject({
-      method: "GET",
-      url: `/rc-search/api/search/suggest?q=${"a".repeat(513)}`,
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "a".repeat(513) },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);
@@ -347,8 +393,9 @@ describe("GET /api/search/suggest (K-007)", () => {
   it("limit above five yields 400", async () => {
     const app = buildApp(client(emptyAnswer));
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search/suggest?q=invo&limit=9",
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "invo", limit: "9" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);
@@ -360,8 +407,9 @@ describe("GET /api/search/suggest (K-007)", () => {
     // authors=; a single value is therefore limited in length.
     const app = buildApp(client(emptyAnswer));
     const response = await app.inject({
-      method: "GET",
-      url: `/rc-search/api/search?q=x&authors=${"a".repeat(300)}`,
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "x", "authors": "a".repeat(300) },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);
@@ -376,8 +424,9 @@ describe("GET /api/search/suggest (K-007)", () => {
     ]);
     const app = buildApp(c, undefined, undefined, { typoTolerance: "AUTO" });
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search/suggest?q=Invo",
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "Invo" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(200);
@@ -390,10 +439,20 @@ describe("GET /api/search/suggest (K-007)", () => {
     const headers = { "x-user-id": "user-1", "x-auth-token": "good" };
     let last = 0;
     for (let index = 0; index < 600; index += 1) {
-      const response = await app.inject({ method: "GET", url: "/rc-search/api/search/suggest?q=in", headers });
+      const response = await app.inject({
+        method: "POST",
+        url: "/rc-search/api/search/suggest",
+        payload: { "q": "in" },
+        headers,
+      });
       last = response.statusCode;
     }
-    const blocked = await app.inject({ method: "GET", url: "/rc-search/api/search/suggest?q=in", headers });
+    const blocked = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "in" },
+      headers,
+    });
     expect(last).toBe(200);
     expect(blocked.statusCode).toBe(429);
     await app.close();
@@ -406,10 +465,20 @@ describe("limit of the search per person (K-016 L3)", () => {
     const headers = { "x-user-id": "user-1", "x-auth-token": "good" };
     let last = 0;
     for (let index = 0; index < 120; index += 1) {
-      const response = await app.inject({ method: "GET", url: "/rc-search/api/search?q=invoice", headers });
+      const response = await app.inject({
+        method: "POST",
+        url: "/rc-search/api/search",
+        payload: { "q": "invoice" },
+        headers,
+      });
       last = response.statusCode;
     }
-    const blocked = await app.inject({ method: "GET", url: "/rc-search/api/search?q=invoice", headers });
+    const blocked = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice" },
+      headers,
+    });
     expect(last).toBe(200);
     expect(blocked.statusCode).toBe(429);
     expect(blocked.json().message).toMatch(/too many search requests/i);
@@ -426,11 +495,12 @@ describe("limit of the search per person (K-016 L3)", () => {
     const app = buildApp(client(emptyAnswer), undefined, echo);
     const one = { "x-user-id": "user-1", "x-auth-token": "good" };
     for (let index = 0; index < 120; index += 1) {
-      await app.inject({ method: "GET", url: "/rc-search/api/search?q=invoice", headers: one });
+      await app.inject({ method: "POST", url: "/rc-search/api/search", payload: { "q": "invoice" }, headers: one });
     }
     const other = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=invoice",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice" },
       headers: { "x-user-id": "user-2", "x-auth-token": "good" },
     });
     expect(other.statusCode).toBe(200);
@@ -443,10 +513,20 @@ describe("limit of the search per person (K-016 L3)", () => {
     const app = buildApp(client(emptyAnswer));
     const headers = { "x-user-id": "user-1", "x-auth-token": "good" };
     for (let index = 0; index < 600; index += 1) {
-      await app.inject({ method: "GET", url: "/rc-search/api/search/suggest?q=in", headers });
+      await app.inject({ method: "POST", url: "/rc-search/api/search/suggest", payload: { "q": "in" }, headers });
     }
-    const blocked = await app.inject({ method: "GET", url: "/rc-search/api/search/suggest?q=in", headers });
-    const search = await app.inject({ method: "GET", url: "/rc-search/api/search?q=invoice", headers });
+    const blocked = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "in" },
+      headers,
+    });
+    const search = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice" },
+      headers,
+    });
     expect(blocked.statusCode).toBe(429);
     expect(search.statusCode).toBe(200);
     await app.close();
@@ -482,16 +562,18 @@ describe("throttle before the login (K-016)", () => {
     let last = 0;
     for (let index = 0; index < 120; index += 1) {
       const response = await app.inject({
-        method: "GET",
-        url: "/rc-search/api/search?q=invoice",
+        method: "POST",
+        url: "/rc-search/api/search",
+        payload: { "q": "invoice" },
         headers: { "x-user-id": "user-1", "x-auth-token": "stolen" },
       });
       last = response.statusCode;
     }
     const callsBeforeBlock = calls;
     const blocked = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=invoice",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice" },
       headers: { "x-user-id": "user-1", "x-auth-token": "stolen" },
     });
     expect(last).toBe(401);
@@ -512,14 +594,16 @@ describe("throttle before the login (K-016)", () => {
     const app = buildApp(client(emptyAnswer), undefined, echo);
     for (let index = 0; index < 120; index += 1) {
       await app.inject({
-        method: "GET",
-        url: "/rc-search/api/search?q=invoice",
+        method: "POST",
+        url: "/rc-search/api/search",
+        payload: { "q": "invoice" },
         headers: { "x-user-id": "user-1", "x-auth-token": "wrong" },
       });
     }
     const other = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=invoice",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice" },
       headers: { "x-user-id": "user-2", "x-auth-token": "good" },
     });
     expect(other.statusCode).toBe(200);
@@ -532,14 +616,16 @@ describe("throttle before the login (K-016)", () => {
     const app = buildApp(client(emptyAnswer), undefined, deny);
     for (let index = 0; index < 120; index += 1) {
       await app.inject({
-        method: "GET",
-        url: "/rc-search/api/search/suggest?q=invoice",
+        method: "POST",
+        url: "/rc-search/api/search/suggest",
+        payload: { "q": "invoice" },
         headers: { "x-user-id": "user-1", "x-auth-token": "wrong" },
       });
     }
     const blocked = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search/suggest?q=invoice",
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "invoice" },
       headers: { "x-user-id": "user-1", "x-auth-token": "wrong" },
     });
     expect(blocked.statusCode).toBe(429);
@@ -580,8 +666,9 @@ describe("time zone of the day bounds (K-042)", () => {
     const { client, calls } = capturing();
     const app = buildApp(client);
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=invoice&after=2026-12-03&timeZone=Europe/Berlin",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice", after: "2026-12-03", timeZone: "Europe/Berlin" },
       headers,
     });
     expect(response.statusCode).toBe(200);
@@ -593,8 +680,9 @@ describe("time zone of the day bounds (K-042)", () => {
     const { client, calls } = capturing();
     const app = buildApp(client);
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=invoice&after=2026-12-03&timeZone=Mars/Olympus",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice", after: "2026-12-03", timeZone: "Mars/Olympus" },
       headers,
     });
     expect(response.statusCode).toBe(200);
@@ -606,8 +694,9 @@ describe("time zone of the day bounds (K-042)", () => {
     const { client } = capturing();
     const app = buildApp(client);
     const response = await app.inject({
-      method: "GET",
-      url: `/rc-search/api/search?q=invoice&timeZone=${"A".repeat(200)}`,
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice", "timeZone": "A".repeat(200) },
       headers,
     });
     expect(response.statusCode).toBe(200);
@@ -620,8 +709,9 @@ describe("time zone of the day bounds (K-042)", () => {
     const { client } = capturing();
     const app = buildApp(client);
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=invoice&before=9999-12-31",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice", before: "9999-12-31" },
       headers,
     });
     expect(response.statusCode).toBe(200);
@@ -632,8 +722,9 @@ describe("time zone of the day bounds (K-042)", () => {
     const { client, calls } = capturing();
     const app = buildApp(client);
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search/suggest?q=Invo&after=2026-12-03&timeZone=Europe/Berlin",
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "Invo", after: "2026-12-03", timeZone: "Europe/Berlin" },
       headers,
     });
     expect(response.statusCode).toBe(200);
@@ -713,7 +804,12 @@ describe("personal answers are not cacheable", () => {
 
   it("the hit list carries cache-control no-store", async () => {
     const app = buildApp(client(emptyAnswer));
-    const response = await app.inject({ method: "GET", url: "/rc-search/api/search?q=invoice", headers: personal });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "invoice" },
+      headers: personal,
+    });
     expect(response.statusCode).toBe(200);
     expect(response.headers["cache-control"]).toBe("no-store");
     await app.close();
@@ -722,8 +818,9 @@ describe("personal answers are not cacheable", () => {
   it("the suggestions carry cache-control no-store", async () => {
     const app = buildApp(client(emptyAnswer));
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search/suggest?q=invo",
+      method: "POST",
+      url: "/rc-search/api/search/suggest",
+      payload: { "q": "invo" },
       headers: personal,
     });
     expect(response.statusCode).toBe(200);
@@ -733,7 +830,7 @@ describe("personal answers are not cacheable", () => {
 
   it("the context carries cache-control no-store", async () => {
     const app = buildApp(client(emptyAnswer), undefined, undefined, contextSource());
-    const response = await app.inject({ method: "GET", url: "/rc-search/api/context/m2", headers: personal });
+    const response = await app.inject({ method: "POST", url: "/rc-search/api/context/m2", headers: personal });
     expect(response.statusCode).toBe(200);
     expect(response.headers["cache-control"]).toBe("no-store");
     await app.close();

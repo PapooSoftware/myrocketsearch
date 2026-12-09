@@ -28,6 +28,7 @@ import type { ToolCall, ToolDef, ProviderEvent, ProviderUsage, ChatMessage } fro
 import { ProviderError } from "./provider.ts";
 import { agentRoomIds, type RoomTypeSource } from "./rooms.ts";
 import type { DeliveredMessage, Numbered, ToolEngine } from "./tools.ts";
+import { urlsOf } from "./links.ts";
 
 export type ChatRunner = (
   messages: ChatMessage[],
@@ -99,6 +100,15 @@ export type AgentEvent =
   | { type: "status"; text: string }
   | { type: "text"; text: string }
   | { type: "citation"; n: number; id: string; room?: string; ts?: string; author?: string }
+  | {
+      /**
+       * Addresses that stand in the text of a message delivered since the last
+       * announcement (DSFA R5). The panel keeps only these clickable; the client
+       * accumulates them, so the payload stays an increment.
+       */
+      type: "links";
+      urls: string[];
+    }
   | {
       type: "done";
       steps: number;
@@ -570,6 +580,20 @@ export async function* runAgent(options: RunOptions): AsyncIterable<AgentEvent> 
       return true;
     });
     const seeded = engine.seed(clampContext(given));
+    /**
+     * The addresses of the messages delivered so far, announced as an increment
+     * (DSFA R5): the panel keeps only these links clickable, and the model has no
+     * say in it. Emitted before the text that may use them, so the answer does
+     * not have to be re-rendered.
+     */
+    let announced = 0;
+    const newLinks = (): AgentEvent[] => {
+      if (engine.delivered.length <= announced) return [];
+      const urls = urlsOf(engine.delivered.slice(announced));
+      announced = engine.delivered.length;
+      return urls.length > 0 ? [{ type: "links", urls }] : [];
+    };
+    for (const event of newLinks()) yield event;
     const contextBlock = seeded.length > 0 ? contextMessage(seeded) : "";
     const withContext = (question: string): string =>
       contextBlock.length === 0 ? question : `${contextBlock}\n\nQuestion: ${question}`;
@@ -797,6 +821,7 @@ export async function* runAgent(options: RunOptions): AsyncIterable<AgentEvent> 
         return false;
       }
       yield { type: "status", text: result.summary ?? "Search executed." };
+      for (const event of newLinks()) yield event;
       asked = {
         role: "user",
         content: `${withContext(options.question)}\n\nHits:\n${untrusted("search_messages", result.content)}`,
@@ -886,6 +911,7 @@ export async function* runAgent(options: RunOptions): AsyncIterable<AgentEvent> 
         yield { type: "status", text: result.summary ?? `${call.name}: ${result.ok ? "done" : result.content}` };
         rounds.push({ role: "tool", toolCallId: call.id, content: untrusted(call.name, result.content) });
       }
+      for (const event of newLinks()) yield event;
       toolRounds += 1;
     }
 

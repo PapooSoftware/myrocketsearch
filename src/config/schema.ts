@@ -428,6 +428,12 @@ export const SETTINGS: readonly SettingSpec[] = [
     fallback: "6",
   },
   {
+    key: "agent.maxRunSeconds",
+    env: "RCSEARCH_AGENT_MAX_RUN_SECONDS",
+    kind: "number",
+    fallback: "90",
+  },
+  {
     key: "agent.maxMessages",
     env: "RCSEARCH_AGENT_MAX_MESSAGES",
     kind: "number",
@@ -483,16 +489,16 @@ Safety
     kind: "string",
   },
   {
+    key: "saved.agentRetentionDays",
+    env: "RCSEARCH_SAVED_AGENT_RETENTION_DAYS",
+    kind: "number",
+    fallback: "30",
+  },
+  {
     key: "privacy.logQueries",
     env: "RCSEARCH_PRIVACY_LOG_QUERIES",
     kind: "boolean",
     fallback: "false",
-  },
-  {
-    key: "privacy.auditRetentionDays",
-    env: "RCSEARCH_PRIVACY_AUDIT_RETENTION_DAYS",
-    kind: "number",
-    fallback: "30",
   },
   {
     key: "privacy.warnExternal",

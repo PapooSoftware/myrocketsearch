@@ -88,9 +88,8 @@ here; nothing is drawn from the page before that.
 
 - Without `Meteor.userId` and `Meteor.loginToken` in the `localStorage` — or when
   the service rejects them with `GET …/api/client/session` — the page redirects to
-  `/home?q=…`, with all filters from the address. Rocket.Chat shows the login
-  there; after logging in the loader opens the search with the same state, so a
-  shared link keeps working.
+  `/home`, with the filters carried in the tab (2.0.0). Rocket.Chat shows the login
+  there; after logging in the loader opens the search with the same state.
 - Without a parent frame it also redirects there with `embed=home` and
   `embed=overlay`: those values describe the frame that only the loader sets.
   `embed=standalone` and the standalone page stay allowed.
@@ -110,10 +109,36 @@ otherwise even a restart would send every logged-in person to the login. The
 check runs behind the login cache (`auth.cacheSeconds`); normally it costs no
 request to Rocket.Chat and warms the context for the first search.
 
-The redirected state then stands in the address of the Rocket.Chat page
-(`/home?q=…`). That is the same term that is already in the shared link; but it
-also appears in the access logs of Rocket.Chat and of the reverse proxy. The rule
-for `privacy.logQueries` does not apply there.
+The redirected state then rides in the history entry of the Rocket.Chat page, not
+in its address (2.0.0). Until 1.1.1 it stood in the address (`/home?q=…`) and was
+therefore written into the access logs of Rocket.Chat and of the reverse proxy,
+where the rule for `privacy.logQueries` does not reach. An old link with `?q=…`
+is still opened once and its address is cleaned in the same beat.
+
+### Where the search state lives in the browser
+
+No search term stands in an address (2.0.0). The state lives in three places, all
+of them client-side:
+
+- **`history.state` of the current history entry** (property `rcsSearch`). The
+  browser keeps it per entry; it survives reload, forward and back, and no request
+  ever carries it. The entry of the Rocket.Chat page and the entry of the frame
+  each hold their own copy. Two limits belong to the operator's picture: a logout
+  in the tab does not clear the entry, so a step back in the same tab shows the
+  term again; and the state is same-origin with Rocket.Chat, whose client can read
+  it — it could read the address before as well. Whoever shares a browser profile
+  closes the tab, the same rule that applies to the recent searches.
+- **`sessionStorage` `rcs:last`** — the tab-local copy that bridges the moment in
+  which Rocket.Chat's client overwrites the history entry while booting. It is
+  bound to the person who made the search: a copy that belongs to another person
+  is not read, so a logout plus a login in the same tab does not pass the term on.
+  It is removed as soon as the search ends over the home click; a step back leaves
+  it standing until the next search, like the entry it mirrors.
+- **`sessionStorage` `rcsHandoffSearch`** — carries the state across a document
+  change (the redirect to the start page, the switch to the standalone page);
+  read once and removed.
+
+`sessionStorage` is per tab and per origin, so a second tab starts clean.
 
 ## Bind address and network
 
@@ -236,10 +261,12 @@ The agent is an add-on and off by default (`agent.enabled`). When enabled:
 
 ## Logging and privacy
 
-Search terms are not logged by default (`privacy.logQueries=false`). The setting
-`privacy.auditRetentionDays` (audit log retention, default 30 days) exists, but
-this release does not write a separate audit log yet; what the service does log
-are requests in the service log (Docker logs).
+Search terms are not logged by default (`privacy.logQueries=false`). What the
+service does log are requests in the service log, which Docker keeps per container;
+both compose templates bound it to 10 files of 10 MB (about two weeks at the
+measured rate) — see [operations.md](operations.md#retention-of-the-service-logs).
+There is no separate audit log, and 2.0.0 removed the setting
+`privacy.auditRetentionDays` that suggested one: it was never read by any consumer.
 
 **Known limitation:** the access log contains the display
 names of hit authors even when query logging is switched off. Keep the log
@@ -309,12 +336,25 @@ readable inside the internal network only.
 
 ## Export of hits
 
-`GET /api/search/export` returns the current hit list as a file. `format` is
+`POST /api/search/export` returns the current hit list as a file. `format` is
 `csv` (default), `md` or `json`; `language` (`de` or `en`, default `en`) sets the
 column headers, the note and the file name (`hits-…` or `treffer-…`). All other parameters are the filters of <!-- lang-de -->
-`GET /api/search`; `cursor` and `size` are rejected with 400 — they belong to
+`POST /api/search`; `cursor` and `size` are rejected with 400 — they belong to
 paging on screen, and accepting them silently would deliver a different file than
 the one asked for.
+
+- **The parameters travel in the body.** Since 2.0.0 the six endpoints the
+  search page uses read a JSON body over POST instead of the query string:
+  `/api/search`, `/api/search/suggest`, `/api/search/export`,
+  `/api/context/:messageId`, `/api/rooms` and `/api/users/suggest`. A `GET` on one
+  of those paths answers 405. Reason: a search term in an address is written into
+  the access log of every web server on the way (the DSFA review measured it on the
+  production proxy), and the consent behind this service promises no content
+  logs. **One endpoint is still unconverted:** `GET /api/header/rooms?q=…` (the
+  room hit counter behind the header field) reads its term from the address. No
+  page of this release calls it, so no browser request carries a term today; a
+  client that uses it does, and a header search built on it would put the term
+  back into a browser address.
 
 - **Same access control, per row.** The query carries the allowed rooms and the
   block list. On top of that every row is checked again before it is written: a
@@ -351,8 +391,8 @@ the one asked for.
 
 `GET /api/saved`, `GET /api/saved/:id`, `POST /api/saved`, `POST /api/saved/:id/seen`,
 `DELETE /api/saved`, `DELETE /api/saved/:id` and `DELETE /api/saved/:id/agent` store a
-person's search state and, when an agent run for that search has finished, its history.
-Limits:
+person's search state and — only when the person clicks **Save search** — the history
+of the agent answer that stands on screen. Limits:
 
 - **Own entries only.** Every entry carries the person who created it, and every
   query filters on `userId`. A foreign entry cannot be found: deleting it
@@ -370,24 +410,43 @@ Limits:
   in memory for one minute per person, keyed by `lastSeen` and the rights. If the
   index fails, the list stands without numbers rather than without entries.
   `POST /api/saved/:id/seen` sets `lastSeen` to now.
+- **The run alone writes nothing.** A finished agent run is held in memory, one
+  slot per person, keyed by the search it was asked in, replaced by the next run,
+  dropped after one hour and never written to disk. The click on **Save search**
+  sends `agent: true` — one bit, no content — and the service moves that slot into
+  the store, consuming it. A run whose answer names no source is not kept at all:
+  its text could never be checked again.
 - **What is stored:** the search state (term, rooms, people, period,
   attachment, threads, sort order) and — when a history exists — question,
   answer text and sources (id, room, person, time). The answer text is content:
   it may quote messages the person is allowed to read, and now sits a second
   time in the service's store.
-- **Limit and deletion:** at most 20 entries per person, the oldest falls out.
-  People delete every entry and every history themselves; a history never
-  outlives its search.
+- **Limit and retention:** at most 20 entries per person, the oldest falls out.
+  A history keeps for `saved.agentRetentionDays` (default 30, `0` keeps it until
+  the person deletes it), counted from the click. Past the period the service
+  delivers neither the answer nor its question, and the sweep removes the text
+  from the table; the saved search stays.
+- **Every open re-checks the sources.** `GET /api/saved/:id` looks up each cited
+  message with the reader's current rights (allowed rooms, block list). If any
+  source is gone or no longer readable, the answer text is withheld — the entry
+  shows the question and a notice, plus only the readable sources; which one
+  vanished is not revealed. Answers stored before this behaviour fall under the
+  same rule, which is why an old history without a source now opens without text.
+- **Deletion reaches the file.** People delete every entry and every history
+  themselves; a history never outlives its search. The store runs with
+  `secure_delete` and truncates its write-ahead log after a sweep and after a
+  delete, so a removed answer does not survive in free pages or in the log.
 - **Location:** table `saved` in the same SQLite file as settings and runtime
   state (`RCSEARCH_DATA_DIR`). A backup of that file therefore also contains
   saved searches including answer texts; the section on logging and privacy
   applies accordingly.
 - **No caching:** the list is personal and answers with `cache-control: no-store`.
-- **Revoked access does not clean up.** A stored answer text stays in place when
-  the person later loses access to a quoted room; it is deleted only on their
-  request. For the store this is consistent — every new search shows only
-  permitted hits — but for a retention policy it is a decision the operator must
-  know about.
+- **A restart drops the slot.** The answer on screen cannot be moved into the
+  store after the service restarted between the run and the click; the click then
+  saves the search alone.
+- **One API process.** The slot lives in the memory of the process that served the
+  run. The shipped topology runs a single `api` container; more than one would
+  make the click a matter of luck.
 
 ## Address behind the reverse proxy (trustProxy)
 
@@ -452,7 +511,7 @@ policy of the Rocket.Chat page is authoritative.
 
 ## Person suggestions
 
-`GET /api/users/suggest?q&limit` names, per hit, the username, display name and
+`POST /api/users/suggest` (body: `q`, `limit`) names, per hit, the username, display name and
 the number of rooms in which the searching person and the named person are both
 members. Limits:
 

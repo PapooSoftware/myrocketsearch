@@ -16,7 +16,7 @@ import type { ComponentChildren } from "preact";
 import { lazy, Suspense } from "preact/compat";
 import { useMemo, useRef } from "preact/hooks";
 import type { Translator } from "../i18n.ts";
-import { citationFromHref, linkCitations } from "./markdown.ts";
+import { allowedTarget, citationFromHref, linkCitations } from "./markdown.ts";
 import { useEffect } from "preact/hooks";
 
 // streamdown weighs around 560 kB with dependencies; it is loaded only when
@@ -28,6 +28,11 @@ export interface AgentMarkdownProps {
   text: string;
   /** The citations of this run; their identifiers make numbers clickable. */
   citations: ReadonlyMap<number, unknown>;
+  /**
+   * The addresses that stand in the text of a message delivered in this run
+   * (DSFA R5). Only they may stay clickable; the set comes from the service.
+   */
+  links: ReadonlySet<string>;
   /** True as long as the run is running: the caret blinks. */
   running: boolean;
   onCite: (n: number) => void;
@@ -63,7 +68,33 @@ function Linkish({ href, children }: { href?: string; children?: ComponentChildr
   );
 }
 
-export function AgentMarkdown({ text, citations, running, onCite, onPreview, previewN, t }: AgentMarkdownProps) {
+/** The visible text of a node tree — for comparing a label with its target. */
+function textOf(children: ComponentChildren): string {
+  if (children === null || children === undefined || typeof children === "boolean") return "";
+  if (typeof children === "string" || typeof children === "number") return String(children);
+  if (Array.isArray(children)) return children.map(textOf).join("");
+  return textOf((children as { props?: { children?: ComponentChildren } }).props?.children);
+}
+
+/**
+ * A link that may not be clicked (DSFA R5, 2.0.0): its target stands in no
+ * message delivered in this run, so a click would leave the installation on the
+ * model's word alone. The label stays readable. The target itself is shown
+ * beside it whenever the label does not already spell it out — a label can look
+ * like an address the answer does not carry ("[rocket.chat](https://…/x)"), and
+ * hiding the real target would leave a misleading line.
+ */
+function PlainLink({ href, children }: { href?: string; children?: ComponentChildren }) {
+  const echo = href !== undefined && href.length > 0 && !textOf(children).includes(href);
+  return (
+    <span>
+      {children}
+      {echo ? <span class="rcs-agurl">{href}</span> : null}
+    </span>
+  );
+}
+
+export function AgentMarkdown({ text, citations, links, running, onCite, onPreview, previewN, t }: AgentMarkdownProps) {
   const host = useRef<HTMLDivElement | null>(null);
   const latest = useRef(onCite);
   latest.current = onCite;
@@ -138,8 +169,12 @@ export function AgentMarkdown({ text, citations, running, onCite, onPreview, pre
     () => ({
       a: (props: { href?: string; children?: ComponentChildren }) => {
         const n = citationFromHref(props.href);
-        if (n === undefined || !known.has(n)) return <Linkish href={props.href}>{props.children}</Linkish>;
-        return <CitationButton n={n} t={t} />;
+        if (n !== undefined && known.has(n)) return <CitationButton n={n} t={t} />;
+        // Everything else is a link the answer wrote. It may be clicked only when
+        // its target stands in a message delivered in this run (DSFA R5);
+        // otherwise its text stays text.
+        if (allowedTarget(props.href, links)) return <Linkish href={props.href}>{props.children}</Linkish>;
+        return <PlainLink href={props.href}>{props.children}</PlainLink>;
       },
       // Images from an answer are not loaded: the answer arises from
       // messages, and an image in it would call a foreign host when displayed
@@ -150,7 +185,7 @@ export function AgentMarkdown({ text, citations, running, onCite, onPreview, pre
         </span>
       ),
     }),
-    [known, t],
+    [known, links, t],
   );
 
   return (
