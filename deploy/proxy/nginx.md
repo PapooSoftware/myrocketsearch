@@ -35,6 +35,13 @@ location /rc-search/ {
     proxy_send_timeout 300s;
 }
 
+# Do NOT add `$request_body` to a `log_format` here. Since 2.0.0 the search
+# parameters travel in a POST body precisely because a term in a URL lands in
+# every access log on the way; logging bodies would put it back. If a body log
+# is unavoidable for an incident, switch `privacy.logQueries` semantics on in
+# the proxy's own retention rules first — the service's redaction cannot reach
+# a proxy log.
+
 # Short address without the trailing slash: the service has no route for it,
 # so the proxy redirects itself (the query string is preserved).
 location = /rc-search {

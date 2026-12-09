@@ -236,11 +236,15 @@ describe("API client: export", () => {
       const file = await api.exportHits({ q: "Rechnung", rooms: ["r1"], sort: "newest" }, "csv", "de");
       const url = new URL(calls[0]?.url ?? "", "http://x");
       expect(url.pathname).toBe("/rc-search/api/search/export");
-      expect(url.searchParams.get("q")).toBe("Rechnung");
-      expect(url.searchParams.get("rooms")).toBe("r1");
-      expect(url.searchParams.get("sort")).toBe("newest");
-      expect(url.searchParams.get("format")).toBe("csv");
-      expect(url.searchParams.get("language")).toBe("de");
+      // 2.0.0: the filters travel in the body; the address names none of them.
+      expect(url.search).toBe("");
+      expect(calls[0]?.init?.method).toBe("POST");
+      const body = JSON.parse(String(calls[0]?.init?.body)) as Record<string, string>;
+      expect(body.q).toBe("Rechnung");
+      expect(body.rooms).toBe("r1");
+      expect(body.sort).toBe("newest");
+      expect(body.format).toBe("csv");
+      expect(body.language).toBe("de");
       // Without login values in the header the route answers 401.
       const headers = new Headers(calls[0]?.init?.headers);
       expect(headers.get("x-auth-token")).toBe("t1");

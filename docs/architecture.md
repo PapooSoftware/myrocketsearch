@@ -22,7 +22,7 @@ flowchart LR
 
   subgraph Browser["Browser"]
     Loader["Loader (loader.js)<br/>magnifier in the navigation bar,<br/>page in the main area"]
-    Page["Search page<br/>hits, filters, context, agent,<br/>administration; state in the address"]
+    Page["Search page<br/>hits, filters, context, agent,<br/>administration; state in the history entry"]
   end
 
   Proxy["Reverse proxy<br/>/rc-search/ to the service,<br/>everything else to Rocket.Chat"]

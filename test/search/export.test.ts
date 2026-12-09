@@ -522,8 +522,9 @@ describe("export: file and outage", () => {
     });
     await expect(
       app.inject({
-        method: "GET",
-        url: "/rc-search/api/search/export?q=x",
+        method: "POST",
+        url: "/rc-search/api/search/export",
+        payload: { "q": "x" },
         headers: { "x-user-id": "user-1", "x-auth-token": "good" },
       }),
     ).rejects.toThrow(/destroyed before completion/);
@@ -561,7 +562,7 @@ describe("parameters of the export endpoint", () => {
   });
 });
 
-describe("Route GET /api/search/export", () => {
+describe("Route POST /api/search/export", () => {
   const authFetch: FetchLike = async () => ({
     status: 200,
     json: async () => ({ success: true, _id: "user-1", username: "mira", roles: ["user"] }),
@@ -581,7 +582,11 @@ describe("Route GET /api/search/export", () => {
 
   it("without login the route answers 401", async () => {
     const app = buildApp(pagedClient(oneDoc));
-    const response = await app.inject({ method: "GET", url: "/rc-search/api/search/export?q=invoice" });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/search/export",
+      payload: { "q": "invoice" },
+    });
     expect(response.statusCode).toBe(401);
     await app.close();
   });
@@ -589,8 +594,9 @@ describe("Route GET /api/search/export", () => {
   it("delivers the file as an attachment with type, name and hit count", async () => {
     const app = buildApp(pagedClient(oneDoc));
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search/export?q=invoice&format=csv&language=de",
+      method: "POST",
+      url: "/rc-search/api/search/export",
+      payload: { "q": "invoice", format: "csv", language: "de" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(200);
@@ -606,8 +612,9 @@ describe("Route GET /api/search/export", () => {
   it("rejects a page pointer with 400", async () => {
     const app = buildApp(pagedClient(oneDoc));
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search/export?q=invoice&cursor=abc",
+      method: "POST",
+      url: "/rc-search/api/search/export",
+      payload: { "q": "invoice", cursor: "abc" },
       headers: { "x-user-id": "user-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);
@@ -621,10 +628,20 @@ describe("Route GET /api/search/export", () => {
     const app = buildApp(pagedClient(oneDoc));
     const headers = { "x-user-id": "user-1", "x-auth-token": "good" };
     for (let index = 0; index < 6; index += 1) {
-      const response = await app.inject({ method: "GET", url: "/rc-search/api/search/export?q=x", headers });
+      const response = await app.inject({
+        method: "POST",
+        url: "/rc-search/api/search/export",
+        payload: { "q": "x" },
+        headers,
+      });
       expect(response.statusCode, `Export ${index + 1}`).toBe(200);
     }
-    const blocked = await app.inject({ method: "GET", url: "/rc-search/api/search/export?q=x", headers });
+    const blocked = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/search/export",
+      payload: { "q": "x" },
+      headers,
+    });
     expect(blocked.statusCode).toBe(429);
     expect(blocked.json().message).toMatch(/too many exports/i);
     await app.close();
@@ -637,10 +654,20 @@ describe("Route GET /api/search/export", () => {
     const app = buildApp(pagedClient(oneDoc));
     const headers = { "x-user-id": "user-1", "x-auth-token": "good" };
     for (let index = 0; index < 120; index += 1) {
-      const response = await app.inject({ method: "GET", url: "/rc-search/api/search?q=x", headers });
+      const response = await app.inject({
+        method: "POST",
+        url: "/rc-search/api/search",
+        payload: { "q": "x" },
+        headers,
+      });
       expect(response.statusCode).toBe(200);
     }
-    const blocked = await app.inject({ method: "GET", url: "/rc-search/api/search/export?q=x", headers });
+    const blocked = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/search/export",
+      payload: { "q": "x" },
+      headers,
+    });
     expect(blocked.statusCode).toBe(429);
     expect(blocked.json().message).toMatch(/too many search requests/i);
     await app.close();

@@ -45,6 +45,17 @@
 # they follow COMPOSE_PROJECT_NAME from `.env`, and two installations on one
 # machine therefore do not collide.
 
+# Log rotation (2.0.0). Docker's json-file driver keeps a container's log forever
+# without options; on the first production installation rc-search wrote about
+# 6.7 MB per day. 10 files of 10 MB hold roughly 15 days of that — see
+# docs/operations.md for the formula and for the honest limit of this approach:
+# Docker rotates by size, not by time, so the period follows the volume.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "10"
+
 services:
   # --------------------------------------------------------------- OpenSearch
   # Login is enabled. The HTTP layer runs without TLS because the
@@ -94,6 +105,7 @@ services:
       retries: 40
       start_period: 150s
     mem_limit: ${RCSEARCH_OPENSEARCH_MEM_LIMIT:-2g}
+    logging: *logging
     restart: unless-stopped
 
   # ------------------------------------------------------------ Search service
@@ -114,7 +126,7 @@ services:
   # If the proxy runs in a compose network of its own, the `networks` block
   # further below is the right way — then remove `ports`.
   rc-search:
-    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.1.1}
+    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-2.0.0}
     depends_on:
       opensearch:
         condition: service_healthy
@@ -204,6 +216,7 @@ services:
     networks:
       - default
       - rc
+    logging: *logging
     restart: unless-stopped
 
   # ---------------------------------------------------------------- Indexer
@@ -211,7 +224,7 @@ services:
   # index. The same image, the same data directory (resume token), a different
   # command.
   rc-search-indexer:
-    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.1.1}
+    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-2.0.0}
     depends_on:
       rc-search:
         condition: service_started
@@ -258,6 +271,7 @@ services:
     # would always fail here.
     healthcheck:
       disable: true
+    logging: *logging
     restart: unless-stopped
 
   # --------------------------------------------- File contents (K-043)
@@ -306,6 +320,7 @@ services:
       timeout: 5s
       retries: 20
       start_period: 20s
+    logging: *logging
     restart: unless-stopped
 
   # ------------------------------------- Word list (first start, then nothing)
@@ -319,7 +334,7 @@ services:
   # or it is already there; only in the third case does it fetch the packages. The second
   # start therefore does nothing.
   analyzer-resources:
-    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-1.1.1}
+    image: ghcr.io/papoosoftware/myrocketsearch:${MRS_VERSION:-2.0.0}
     user: "0:0"
     environment:
       # The same language as the search service and the indexer: the profile decides whether
@@ -343,6 +358,7 @@ services:
           ls -l /app/opensearch/resources/de
     volumes:
       - ./opensearch/resources:/app/opensearch/resources
+    logging: *logging
     restart: "no"
 
 volumes:

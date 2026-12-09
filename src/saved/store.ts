@@ -75,6 +75,27 @@ export interface SavedAgent {
   at: string;
 }
 
+/**
+ * The same history without its timestamp: what a run hands to the click
+ * (src/saved/pending.ts). The moment belongs to the store — it is the click that
+ * starts the retention period, not the run.
+ */
+export type SavedAgentContent = Omit<SavedAgent, "at">;
+
+/**
+ * Is the history of this entry past its period (2.0.0 point 2)?
+ *
+ * The period counts from `at`, the moment of the click that stored it; 0 keeps
+ * the history until the person deletes it. A stamp that cannot be read counts as
+ * expired: an age nobody can name is no reason to keep the text.
+ */
+export function agentExpiredAt(agent: { at: string }, days: number, now: Date): boolean {
+  if (days <= 0) return false;
+  const at = Date.parse(agent.at);
+  if (Number.isNaN(at)) return true;
+  return at + days * 86_400_000 <= now.getTime();
+}
+
 /** The history as the list carries it: without answer text and sources. */
 export interface SavedAgentSummary {
   question: string;
@@ -119,6 +140,11 @@ export interface SavedStore {
   remove(userId: string, id: string): boolean;
   /** Removes only the history; the search stays. */
   clearAgent(userId: string, id: string): boolean;
+  /**
+   * Drops every history past its period and reports how many it dropped
+   * (2.0.0 point 2). The search stays in each case; `days` of 0 sweeps nothing.
+   */
+  sweepAgents(days: number, now?: Date): number;
   /** Deletes all entries of the person and reports how many there were. */
   clear(userId: string): number;
   close(): void;
@@ -264,6 +290,20 @@ class MemorySavedStore implements SavedStore {
     return true;
   }
 
+  sweepAgents(days: number, now = this.#now()): number {
+    if (days <= 0) return 0;
+    let removed = 0;
+    for (const entries of this.#byUser.values()) {
+      for (const entry of entries) {
+        if (entry.agent !== undefined && agentExpiredAt(entry.agent, days, now)) {
+          delete entry.agent;
+          removed += 1;
+        }
+      }
+    }
+    return removed;
+  }
+
   clear(userId: string): number {
     const entries = this.#byUser.get(userId);
     if (entries === undefined) return 0;
@@ -299,6 +339,11 @@ export function openSavedStore(path: string, options: SavedStoreOptions = {}): S
   const db = new Database(path, { timeout: OPEN_TIMEOUT_MS });
   db.pragma("journal_mode = WAL");
   db.pragma("synchronous = NORMAL");
+  // Text that leaves the store must also leave the file. Without this, SQLite
+  // writes the new payload beside the old one and the old cell keeps the words
+  // in a free page — the deletion of a history (2.0.0 point 2) would be a
+  // promise the file does not keep.
+  db.pragma("secure_delete = ON");
   db.exec(
     `CREATE TABLE IF NOT EXISTS saved(
       id TEXT PRIMARY KEY,
@@ -372,6 +417,39 @@ export function openSavedStore(path: string, options: SavedStoreOptions = {}): S
     insertStatement.run(entry.id, userId, scopeKey(entry), entry.updatedAt, JSON.stringify(entry));
   });
 
+  /**
+   * The hourly sweep (2.0.0 point 2). The first pass only collects the rows that
+   * are past the period — `iterate` keeps one payload in memory instead of the
+   * whole table, and the payload is not filterable on the server side. The second
+   * pass rewrites those few rows.
+   *
+   * After a sweep with removals the write-ahead log is truncated: what went out
+   * of the table must not stay in the log file.
+   */
+  const allStatement = db.prepare<[], { id: string; userId: string; payload: string }>(
+    // Only rows that carry a history are worth parsing: the payload is JSON and
+    // not filterable on the server side, and a table of many people is large.
+    `SELECT id, userId, payload FROM saved WHERE payload LIKE '%"agent"%'`,
+  );
+  const sweep = db.transaction((days: number, atMs: number): number => {
+    const when = new Date(atMs);
+    const expired: Array<{ id: string; userId: string }> = [];
+    for (const row of allStatement.iterate()) {
+      const entry = read(row.payload);
+      if (entry.agent !== undefined && agentExpiredAt(entry.agent, days, when)) {
+        expired.push({ id: row.id, userId: row.userId });
+      }
+    }
+    for (const row of expired) {
+      const current = getStatement.get(row.id, row.userId);
+      if (current === undefined) continue;
+      const entry = read(current.payload);
+      delete entry.agent;
+      updateStatement.run(scopeKey(entry), entry.updatedAt, JSON.stringify(entry), row.id, row.userId);
+    }
+    return expired.length;
+  });
+
   const insert = (userId: string, entry: SavedEntry): void => {
     insertStatement.run(entry.id, userId, scopeKey(entry), entry.updatedAt, JSON.stringify(entry));
   };
@@ -435,7 +513,10 @@ export function openSavedStore(path: string, options: SavedStoreOptions = {}): S
     },
 
     remove(userId, id) {
-      return deleteStatement.run(id, userId).changes > 0;
+      const removed = deleteStatement.run(id, userId).changes > 0;
+      // What the person deleted must not stay in the write-ahead log.
+      if (removed) db.pragma("wal_checkpoint(TRUNCATE)");
+      return removed;
     },
 
     clearAgent(userId, id) {
@@ -444,11 +525,23 @@ export function openSavedStore(path: string, options: SavedStoreOptions = {}): S
       const entry = read(row.payload);
       delete entry.agent;
       updateStatement.run(scopeKey(entry), entry.updatedAt, JSON.stringify(entry), entry.id, userId);
+      // The overwritten text must leave the file too, not only the row.
+      db.pragma("wal_checkpoint(TRUNCATE)");
       return true;
     },
 
+    sweepAgents(days, at = now()) {
+      if (days <= 0) return 0;
+      const removed = sweep(days, at.getTime());
+      // Outside the transaction: a checkpoint inside one would fail.
+      if (removed > 0) db.pragma("wal_checkpoint(TRUNCATE)");
+      return removed;
+    },
+
     clear(userId) {
-      return clearStatement.run(userId).changes;
+      const removed = clearStatement.run(userId).changes;
+      if (removed > 0) db.pragma("wal_checkpoint(TRUNCATE)");
+      return removed;
     },
 
     close() {

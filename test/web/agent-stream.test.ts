@@ -292,3 +292,27 @@ describe("The code from the body takes precedence over the status (K-101a)", () 
     expect(serviceErrorCode("from_tomorrow", 500)).toBe("internal");
   });
 });
+
+describe("The URLs of the messages delivered in this run (DSFA R5)", () => {
+  it("reads the addresses the service reports", () => {
+    // The panel keeps every other link as text; the set has to reach the client
+    // without the model having a say in it.
+    expect(parseFrame('event: links\ndata: {"urls":["https://intranet.example/plan"]}')).toEqual({
+      type: "links",
+      urls: ["https://intranet.example/plan"],
+    });
+  });
+
+  it("drops a frame without a usable address", () => {
+    expect(parseFrame('event: links\ndata: {"urls":[]}')).toBeUndefined();
+    expect(parseFrame('event: links\ndata: {"urls":[3,"",null]}')).toBeUndefined();
+    expect(parseFrame('event: links\ndata: {"urls":"https://a.example/x"}')).toBeUndefined();
+  });
+
+  it("keeps the usable addresses of a mixed frame", () => {
+    expect(parseFrame('event: links\ndata: {"urls":["https://a.example/1",7,""]}')).toEqual({
+      type: "links",
+      urls: ["https://a.example/1"],
+    });
+  });
+});

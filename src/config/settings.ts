@@ -73,11 +73,19 @@ export interface Settings {
     roomTypes: string[];
     maxSteps: number;
     maxMessages: number;
+    /** Total time of one run in seconds; the route bounds it to 10 … 3600. */
+    maxRunSeconds: number;
     systemPrompt: string;
     requestsPerDay: number;
     defaultProvider?: string;
   };
-  privacy: { logQueries: boolean; auditRetentionDays: number; warnExternal: boolean };
+  privacy: { logQueries: boolean; warnExternal: boolean };
+  /**
+   * Saved searches (2.0.0). `agentRetentionDays` is the period after which an
+   * entry loses its agent history — the search itself stays. 0 keeps the history
+   * until the person deletes it.
+   */
+  saved: { agentRetentionDays: number };
 }
 
 type RawValue = { text: string; fromEnv: boolean };
@@ -123,11 +131,33 @@ function parseValue(spec: SettingSpec, text: string): string | number | boolean 
   }
 }
 
+/**
+ * Keys that once stood in the schema and no longer do.
+ *
+ * A stored key outside the schema is an error (see `collectRaw`): a typo must not
+ * be ignored silently, or the service runs with a default nobody configured. A
+ * key that this project itself retired is the other case — an installation from
+ * before the change still carries it in its settings table, and refusing to start
+ * would leave the operator with nothing but SQLite. Retired keys are therefore
+ * named here and skipped on load. They stay in the table; the service simply does
+ * not read them.
+ *
+ * A key that is in the schema is always read, even if it stands here: the schema
+ * decides, so a key added back later cannot be silently shadowed by its history.
+ */
+export const RETIRED_KEYS: ReadonlySet<string> = new Set([
+  // Pretended an audit log that the service never wrote (removed in 2.0.0).
+  "privacy.auditRetentionDays",
+]);
+
 /** Collects raw values: environment variable before store before default. */
 function collectRaw(env: NodeJS.ProcessEnv, store: SettingsStore): Map<string, RawValue> {
   const raw = new Map<string, RawValue>();
   for (const [key, value] of store.list()) {
-    if (!SETTINGS_BY_KEY.has(key)) throw unknownKey(key);
+    if (!SETTINGS_BY_KEY.has(key)) {
+      if (RETIRED_KEYS.has(key)) continue;
+      throw unknownKey(key);
+    }
     raw.set(key, { text: value, fromEnv: false });
   }
   for (const spec of SETTINGS_BY_KEY.values()) {
@@ -593,6 +623,7 @@ export function loadSettings(env: NodeJS.ProcessEnv, store: SettingsStore): Sett
       roomTypes: read(SETTINGS_BY_KEY.get("agent.roomTypes") as SettingSpec) as string[],
       maxSteps: read(SETTINGS_BY_KEY.get("agent.maxSteps") as SettingSpec) as number,
       maxMessages: read(SETTINGS_BY_KEY.get("agent.maxMessages") as SettingSpec) as number,
+      maxRunSeconds: read(SETTINGS_BY_KEY.get("agent.maxRunSeconds") as SettingSpec) as number,
       systemPrompt: text("agent.systemPrompt"),
       requestsPerDay: read(SETTINGS_BY_KEY.get("agent.requestsPerDay") as SettingSpec) as number,
       ...(read(SETTINGS_BY_KEY.get("agent.defaultProvider") as SettingSpec) !== undefined
@@ -601,8 +632,10 @@ export function loadSettings(env: NodeJS.ProcessEnv, store: SettingsStore): Sett
     },
     privacy: {
       logQueries: read(SETTINGS_BY_KEY.get("privacy.logQueries") as SettingSpec) as boolean,
-      auditRetentionDays: read(SETTINGS_BY_KEY.get("privacy.auditRetentionDays") as SettingSpec) as number,
       warnExternal: read(SETTINGS_BY_KEY.get("privacy.warnExternal") as SettingSpec) as boolean,
+    },
+    saved: {
+      agentRetentionDays: read(SETTINGS_BY_KEY.get("saved.agentRetentionDays") as SettingSpec) as number,
     },
   };
 }
@@ -722,6 +755,8 @@ export function sectionOf(key: string): string {
       return "filters";
     case "agent":
       return "agent";
+    case "saved":
+      return "saved";
     case "privacy":
       return "privacy";
     default:

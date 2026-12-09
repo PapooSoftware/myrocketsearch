@@ -24,6 +24,15 @@
 
 name: mrs-smoke
 
+# Log rotation (2.0.0): same sizing as the operations template — 10 files of
+# 10 MB per service, about 15 days at the measured rate of rc-search. The fresh
+# test writes much less, but the template it proves has to carry the same bound.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "10"
+
 services:
   # Creates the key for the replica set's internal authentication. Runs once and
   # ends; without it MongoDB refuses to start with authentication enabled
@@ -44,6 +53,7 @@ services:
         ls -l /key/keyfile
     volumes:
       - mrs-smoke-mongo-key:/key
+    logging: *logging
     restart: "no"
 
   mongo:
@@ -72,6 +82,7 @@ services:
       timeout: 5s
       retries: 30
     mem_limit: 1g
+    logging: *logging
     restart: unless-stopped
 
   opensearch:
@@ -103,6 +114,7 @@ services:
       retries: 40
       start_period: 150s
     mem_limit: 2g
+    logging: *logging
     restart: unless-stopped
 
   rocketchat:
@@ -139,6 +151,7 @@ services:
       timeout: 5s
       retries: 60
       start_period: 120s
+    logging: *logging
     restart: unless-stopped
 
   rc-search:
@@ -201,6 +214,7 @@ services:
     ports:
       - 127.0.0.1:18080:8080
     mem_limit: 512m
+    logging: *logging
     restart: unless-stopped
 
   # One-off setup (K-037): sets loader script, anchor and visibility in
@@ -230,6 +244,7 @@ services:
     # would always fail here.
     healthcheck:
       disable: true
+    logging: *logging
     restart: "no"
 
   # Holds the change stream and builds the first index itself (K-100). For that
@@ -265,6 +280,7 @@ services:
     healthcheck:
       disable: true
     mem_limit: 256m
+    logging: *logging
     restart: unless-stopped
 
   # The analyzer's word list (K-100: no profile). The check run decides whether
@@ -294,6 +310,7 @@ services:
           # `MRS_RESOURCES_DIR` here and must not be chowned along as root.
           chown -R 1000:1000 /app/opensearch/resources/de &&
           ls -l /app/opensearch/resources/de
+    logging: *logging
     restart: "no"
     volumes:
       - ${MRS_RESOURCES_DIR:-../../opensearch/resources}:/app/opensearch/resources

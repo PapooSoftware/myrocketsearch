@@ -80,8 +80,9 @@ describe("error texts (security finding 1)", () => {
       config,
     });
     const response = await app2.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=Invoice",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "Invoice" },
       headers: { "x-user-id": "u-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(503);
@@ -137,8 +138,9 @@ describe("input limits (security findings 3 and 7)", () => {
     const app = authApp(async () => ({ status: 200, json: async () => validMe }));
     const long = Array.from({ length: 2_000 }, (_unused, index) => `-word${index}`).join(" ");
     const response = await app.inject({
-      method: "GET",
-      url: `/rc-search/api/search?q=${encodeURIComponent(long)}`,
+      method: "POST",
+      url: `/rc-search/api/search`,
+      payload: { "q": `${long}` },
       headers: { "x-user-id": "u-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);
@@ -149,8 +151,9 @@ describe("input limits (security findings 3 and 7)", () => {
     const app = authApp(async () => ({ status: 200, json: async () => validMe }));
     const rooms = Array.from({ length: 200 }, (_unused, index) => `room${index}`).join(",");
     const response = await app.inject({
-      method: "GET",
-      url: `/rc-search/api/search?q=Invoice&rooms=${rooms}`,
+      method: "POST",
+      url: `/rc-search/api/search`,
+      payload: { "q": "Invoice", rooms: `${rooms}` },
       headers: { "x-user-id": "u-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);
@@ -160,8 +163,9 @@ describe("input limits (security findings 3 and 7)", () => {
   it("an unknown has value yields 400 instead of an unfiltered list", async () => {
     const app = authApp(async () => ({ status: 200, json: async () => validMe }));
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=Invoice&has=banana",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "Invoice", has: "banana" },
       headers: { "x-user-id": "u-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);

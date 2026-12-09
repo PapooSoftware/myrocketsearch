@@ -159,8 +159,9 @@ describe("basePath / (finding 5.2-F11)", () => {
     });
     expect((await app.inject({ method: "GET", url: "/healthz" })).statusCode).toBe(200);
     const searchOk = await app.inject({
-      method: "GET",
-      url: "/api/search?q=x",
+      method: "POST",
+      url: "/api/search",
+      payload: { "q": "x" },
       headers: { "x-user-id": "u-1", "x-auth-token": "good" },
     });
     expect(searchOk.statusCode).toBe(200);
@@ -198,8 +199,9 @@ describe("unknown parameters (finding 5.2-4 / F4)", () => {
       config,
     });
     const response = await app.inject({
-      method: "GET",
-      url: "/rc-search/api/search?q=x&author=mira",
+      method: "POST",
+      url: "/rc-search/api/search",
+      payload: { "q": "x", author: "mira" },
       headers: { "x-user-id": "u-1", "x-auth-token": "good" },
     });
     expect(response.statusCode).toBe(400);

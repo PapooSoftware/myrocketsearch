@@ -310,9 +310,11 @@ interface SearchAnswer {
 }
 
 async function search(who: { userId: string; token: string }, parameters: Record<string, string>): Promise<SearchAnswer> {
-  const query = new URLSearchParams(parameters).toString();
-  const response = await fetch(`${baseUrl}/rc-search/api/search?${query}`, {
-    headers: { "X-User-Id": who.userId, "X-Auth-Token": who.token },
+  // Since 2.0.0 the filters travel in a POST body (no search term in an address).
+  const response = await fetch(`${baseUrl}/rc-search/api/search`, {
+    method: "POST",
+    body: JSON.stringify(parameters),
+    headers: { "content-type": "application/json", "X-User-Id": who.userId, "X-Auth-Token": who.token },
   });
   expect(response.status).toBe(200);
   return (await response.json()) as SearchAnswer;
@@ -362,14 +364,28 @@ describe.skipIf(!ready)("Access control against real accounts and the real index
 
   it("the context of a message from the access room yields 404 for the limited person", async () => {
     const response = await fetch(`${baseUrl}/rc-search/api/context/${(manifest as Manifest).accessMessageId}`, {
-      headers: { "X-User-Id": (tokens.limited as { userId: string }).userId, "X-Auth-Token": (tokens.limited as { token: string }).token },
+      method: "POST",
+      body: JSON.stringify({ before: "2", after: "2" }),
+
+      headers: {
+        "content-type": "application/json",
+        "X-User-Id": (tokens.limited as { userId: string }).userId,
+        "X-Auth-Token": (tokens.limited as { token: string }).token,
+      },
     });
     expect(response.status).toBe(404);
   });
 
   it("the context of the same message is open to the full-access person", async () => {
     const response = await fetch(`${baseUrl}/rc-search/api/context/${(manifest as Manifest).accessMessageId}`, {
-      headers: { "X-User-Id": (tokens.full as { userId: string }).userId, "X-Auth-Token": (tokens.full as { token: string }).token },
+      method: "POST",
+      body: JSON.stringify({ before: "2", after: "2" }),
+
+      headers: {
+        "content-type": "application/json",
+        "X-User-Id": (tokens.full as { userId: string }).userId,
+        "X-Auth-Token": (tokens.full as { token: string }).token,
+      },
     });
     expect(response.status).toBe(200);
     const body = (await response.json()) as { message: { id: string }, before: unknown[], after: unknown[] };
@@ -426,7 +442,11 @@ describe.skipIf(!ready)("Access control against real accounts and the real index
 
   it("the context of a thread reply stays in the thread", async () => {
     const response = await fetch(`${baseUrl}/rc-search/api/context/${(manifest as Manifest).threadMessageId}`, {
+      method: "POST",
+      body: JSON.stringify({ before: "2", after: "2" }),
+
       headers: {
+        "content-type": "application/json",
         "X-User-Id": (tokens.full as { userId: string }).userId,
         "X-Auth-Token": (tokens.full as { token: string }).token,
       },
@@ -469,22 +489,43 @@ describe.skipIf(!ready)("Access control against real accounts and the real index
     ] as never);
 
     const headers = {
+      "content-type": "application/json",
       "X-User-Id": (tokens.full as { userId: string }).userId,
       "X-Auth-Token": (tokens.full as { token: string }).token,
     };
-    const hidden = await fetch(`${baseUrl}/rc-search/api/context/${id}`, { headers });
+    const hidden = await fetch(`${baseUrl}/rc-search/api/context/${id}`, {
+      method: "POST",
+      body: JSON.stringify({ before: "2", after: "2" }),
+      headers,
+    });
     expect(hidden.status).toBe(404);
 
     // A tie down to the millisecond: the twin must appear as a neighbour.
-    const twin = await fetch(`${baseUrl}/rc-search/api/context/${MESSAGE_PREFIX}twin-a`, { headers });
+    const twin = await fetch(`${baseUrl}/rc-search/api/context/${MESSAGE_PREFIX}twin-a`, {
+      method: "POST",
+      body: JSON.stringify({ before: "2", after: "2" }),
+      headers,
+    });
     expect(twin.status).toBe(200);
     const body = (await twin.json()) as { after: Array<{ id: string }>, before: Array<{ id: string }> };
     expect([...body.before, ...body.after].map((entry) => entry.id)).toContain(`${MESSAGE_PREFIX}twin-b`);
   });
 
   it("the search without sign-in answers 401", async () => {
-    const response = await fetch(`${baseUrl}/rc-search/api/search?q=invoice`);
+    const response = await fetch(`${baseUrl}/rc-search/api/search`, {
+      method: "POST",
+      body: JSON.stringify({ q: "invoice" }),
+      headers: { "content-type": "application/json" },
+    });
     expect(response.status).toBe(401);
+  });
+
+  it("the old GET form of the search answers 405 instead of reading the address", async () => {
+    // 2.0.0: the parameters belong in the body. The shim answers before the login
+    // is checked, and it does not echo the term.
+    const response = await fetch(`${baseUrl}/rc-search/api/search?q=invoice`);
+    expect(response.status).toBe(405);
+    expect(await response.text()).not.toContain("invoice");
   });
 });
 

@@ -42,6 +42,11 @@ afterEach(() => {
 });
 
 describe("API client: addresses", () => {
+  /** The filter state of a call: it travels in the body, not in the address (2.0.0). */
+  function bodyOf(call: { init?: RequestInit }): Record<string, string> {
+    return JSON.parse(String(call.init?.body ?? "{}")) as Record<string, string>;
+  }
+
   it("sends search and suggestions with the same filter state, but only the search with sort/size", async () => {
     const { calls, restore } = capture({ terms: [], tookMs: 1 });
     try {
@@ -51,16 +56,28 @@ describe("API client: addresses", () => {
 
       const search = new URL(calls[0]!.url, "http://x");
       expect(search.pathname).toBe("/rc-search/api/search");
-      expect(search.searchParams.get("sort")).toBe("oldest");
-      expect(search.searchParams.get("size")).toBe("10");
+      // No content in the address (2.0.0).
+      expect(search.search).toBe("");
+      expect(calls[0]!.init?.method).toBe("POST");
+      const searchBody = bodyOf(calls[0]!);
+      expect(searchBody.sort).toBe("oldest");
+      expect(searchBody.size).toBe("10");
+      expect(searchBody.q).toBe("invoice");
+      expect(searchBody.rooms).toBe("r1");
+      expect(searchBody.authors).toBe("mira");
+      expect(searchBody.after).toBe("2026-10-01");
+      expect(searchBody.has).toBe("file");
+      expect(searchBody.threads).toBe("only");
 
       const suggest = new URL(calls[1]!.url, "http://x");
       expect(suggest.pathname).toBe("/rc-search/api/search/suggest");
-      expect(suggest.searchParams.get("limit")).toBe("3");
-      expect(suggest.searchParams.get("sort")).toBeNull();
-      expect(suggest.searchParams.get("size")).toBeNull();
-      expect(suggest.searchParams.get("threads")).toBe("only");
-      expect(suggest.searchParams.get("has")).toBe("file");
+      expect(suggest.search).toBe("");
+      const suggestBody = bodyOf(calls[1]!);
+      expect(suggestBody.limit).toBe("3");
+      expect(suggestBody.sort).toBeUndefined();
+      expect(suggestBody.size).toBeUndefined();
+      expect(suggestBody.threads).toBe("only");
+      expect(suggestBody.has).toBe("file");
     } finally {
       restore();
     }
@@ -106,14 +123,18 @@ describe("API client: addresses", () => {
   });
 });
 
-describe("Time zone in the address (K-042)", () => {
+describe("Time zone of the request (K-042)", () => {
+  /** The body of a call: the filters travel there, not in the address (2.0.0). */
+  function bodyOf(call: { init?: RequestInit }): Record<string, string> {
+    return JSON.parse(String(call.init?.body ?? "{}")) as Record<string, string>;
+  }
+
   it("every search names the browser's zone", async () => {
     const { calls, restore } = capture({ terms: [], tookMs: 1 });
     try {
       const api = createApi({ basePath: "/rc-search", getTokens: () => tokens });
       await api.search({ q: "invoice", after: "2026-12-03" });
-      const url = new URL(calls[0]!.url, "http://x");
-      expect(url.searchParams.get("timeZone")).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+      expect(bodyOf(calls[0]!).timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
     } finally {
       restore();
     }
@@ -124,10 +145,10 @@ describe("Time zone in the address (K-042)", () => {
     try {
       const api = createApi({ basePath: "/rc-search", getTokens: () => tokens });
       await api.search({ q: "invoice", after: "2026-12-03", timeZone: "Asia/Tokyo" });
-      const url = new URL(calls[0]!.url, "http://x");
-      expect(url.searchParams.get("timeZone")).toBe("Asia/Tokyo");
-      // The day stays a date in the address, not a timestamp.
-      expect(url.searchParams.get("after")).toBe("2026-12-03");
+      const body = bodyOf(calls[0]!);
+      expect(body.timeZone).toBe("Asia/Tokyo");
+      // The day stays a date, not a timestamp.
+      expect(body.after).toBe("2026-12-03");
     } finally {
       restore();
     }

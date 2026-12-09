@@ -10,7 +10,7 @@
  */
 
 import Database from "better-sqlite3";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -221,6 +221,76 @@ for (const implementation of builds) {
       store.close();
     });
 
+    /* ------------------------------------ retention (2.0.0 point 2) */
+
+    it("sweeps a history past its period and leaves the search", () => {
+      const store = implementation.build(clock());
+      const entry = store.save("u1", scope());
+      store.attachAgent("u1", scope(), { ...agent, at: "2026-01-01T00:00:00.000Z" });
+      expect(store.sweepAgents(30, new Date("2026-12-03T00:00:00.000Z")), "one history swept").toBe(1);
+      expect(store.list("u1"), "the search stays").toHaveLength(1);
+      expect(store.list("u1")[0]?.q).toBe("Invoice");
+      expect(store.get("u1", entry.id)?.agent).toBeUndefined();
+      store.close();
+    });
+
+    it("leaves a history inside its period alone on sweep", () => {
+      const store = implementation.build(clock());
+      const entry = store.save("u1", scope());
+      store.attachAgent("u1", scope(), { ...agent, at: "2026-11-05T00:00:00.000Z" });
+      expect(store.sweepAgents(30, new Date("2026-12-03T00:00:00.000Z")), "still inside the 30 days").toBe(0);
+      expect(store.get("u1", entry.id)?.agent?.answer).toContain("120 euros");
+      store.close();
+    });
+
+    it("takes the deadline as the first moment that is gone", () => {
+      const store = implementation.build(clock());
+      const entry = store.save("u1", scope());
+      store.attachAgent("u1", scope(), { ...agent, at: "2026-11-03T00:00:00.000Z" });
+      // Exactly 30 days later: the period is over, not "still running".
+      expect(store.sweepAgents(30, new Date("2026-12-03T00:00:00.000Z"))).toBe(1);
+      expect(store.get("u1", entry.id)?.agent).toBeUndefined();
+      store.close();
+    });
+
+    it("keeps every history while the period is 0", () => {
+      const store = implementation.build(clock());
+      const entry = store.save("u1", scope());
+      store.attachAgent("u1", scope(), { ...agent, at: "2020-01-01T00:00:00.000Z" });
+      expect(store.sweepAgents(0, new Date("2026-12-03T00:00:00.000Z")), "0 keeps until deleted").toBe(0);
+      expect(store.get("u1", entry.id)?.agent).toBeDefined();
+      store.close();
+    });
+
+    it("keeps the history when the same search is saved again", () => {
+      // The click may come twice: the second one carries no answer and must not
+      // wipe what the first one stored.
+      const store = implementation.build(clock());
+      const entry = store.save("u1", scope());
+      store.attachAgent("u1", scope(), agent);
+      store.save("u1", scope());
+      expect(store.get("u1", entry.id)?.agent?.answer).toContain("120 euros");
+      store.close();
+    });
+
+    it("treats a history with an unreadable time as expired", () => {
+      const store = implementation.build(clock());
+      const entry = store.save("u1", scope());
+      store.attachAgent("u1", scope(), { ...agent, at: "not a date" });
+      // An age nobody can name is no reason to keep the text.
+      expect(store.sweepAgents(30, new Date("2026-12-03T00:00:00.000Z"))).toBe(1);
+      expect(store.get("u1", entry.id)?.agent).toBeUndefined();
+      store.close();
+    });
+
+    it("does not disturb a search without a history on sweep", () => {
+      const store = implementation.build(clock());
+      store.save("u1", scope());
+      expect(store.sweepAgents(1, new Date("2030-01-01T00:00:00.000Z"))).toBe(0);
+      expect(store.list("u1")).toHaveLength(1);
+      store.close();
+    });
+
     it("empties one person's list and leaves foreign ones alone", () => {
       const store = implementation.build(clock());
       store.save("u1", scope());
@@ -290,6 +360,29 @@ for (const implementation of builds) {
 }
 
 describe("SQLite store", () => {
+  it("leaves no answer text behind in the file after a sweep", () => {
+    // SQLite keeps overwritten cells in free pages and, while the service runs,
+    // in the -wal file. A deletion that only rewrites the payload would promise
+    // more than the files keep (2.0.0 point 2, security review). Both files are
+    // read while the store is still open — that is the state in operation.
+    const path = tempDatabase();
+    const store = openSavedStore(path, { now: clock() });
+    const secret = `GEHEIM-${Date.now()}-${"x".repeat(200)}`;
+    store.save("u1", scope());
+    store.attachAgent("u1", scope(), {
+      question: "How high was the invoice?",
+      answer: secret,
+      citations: [{ n: 1, id: "mrs-message-1" }],
+      at: "2026-01-01T00:00:00.000Z",
+    });
+    // Present before the sweep: otherwise the assertion below proves nothing.
+    expect(readFileSync(path, "latin1") + readFileSync(`${path}-wal`, "latin1")).toContain("GEHEIM-");
+    expect(store.sweepAgents(30, new Date("2026-12-03T00:00:00.000Z"))).toBe(1);
+    const files = readFileSync(path, "latin1") + readFileSync(`${path}-wal`, "latin1");
+    store.close();
+    expect(files.includes("GEHEIM-"), "the swept text must not survive in the database or its write-ahead log").toBe(false);
+  });
+
   it("keeps the entries across a re-open", () => {
     const path = tempDatabase();
     const first = openSavedStore(path, { now: clock() });

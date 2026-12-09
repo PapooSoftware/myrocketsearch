@@ -179,9 +179,16 @@ export interface SavedCitation {
 /** The stored history of a question. */
 export interface SavedAgent {
   question: string;
-  answer: string;
+  /**
+   * Missing when at least one cited source is gone or no longer readable
+   * (2.0.0 point 3): the text may repeat the vanished message, so the service
+   * does not deliver it.
+   */
+  answer?: string;
   citations: SavedCitation[];
   at: string;
+  /** The answer text is withheld; the question stays. */
+  sourcesUnavailable?: true;
 }
 
 /** The history as the list carries it: only question and timestamp. */
@@ -441,7 +448,8 @@ export interface Api {
   savedEntries(): Promise<SavedEntry[]>;
   /** An entry with full history (the answer text does not stand in the list). */
   savedEntry(id: string): Promise<SavedDetail>;
-  saveSearch(state: SavedScope): Promise<SavedEntry>;
+  /** Stores the state; `agent` asks for the shown agent answer to go along (2.0.0). */
+  saveSearch(state: SavedScope, agent?: boolean): Promise<SavedEntry>;
   /** "Everything seen" (K-049): sets the viewing timestamp of the entry. */
   markSavedSeen(id: string): Promise<SavedEntry>;
   deleteSaved(id: string): Promise<{ deleted: boolean }>;
@@ -551,19 +559,27 @@ export function createApi(options: { basePath: string; getTokens: () => Tokens }
    * The export delivers a file, not JSON: its own path with the same
    * login values. The file name comes from the header of the response — there
    * stands the timestamp that the service has assigned.
+   *
+   * The parameters travel in the body like everywhere else (2.0.0): a term in
+   * the address would be written into every access log on the way.
    */
-  async function download(path: string, format: ExportFormat): Promise<ExportedFile> {
-    const headers = new Headers();
+  async function download(path: string, body: string, format: ExportFormat): Promise<ExportedFile> {
+    const headers = new Headers({ "content-type": "application/json" });
     const tokens = options.getTokens();
     if (tokens.userId && tokens.token) {
       headers.set("X-User-Id", tokens.userId);
       headers.set("X-Auth-Token", tokens.token);
     }
-    const response = await fetch(`${options.basePath}${path}`, { headers });
+    const response = await fetch(`${options.basePath}${path}`, { method: "POST", headers, body });
     if (!response.ok) await fail(response);
     const disposition = response.headers.get("content-disposition") ?? "";
     const named = /filename="([^"]+)"/.exec(disposition);
     return { filename: named?.[1] ?? `hits.${format}`, bytes: await response.arrayBuffer() };
+  }
+
+  /** The filter state as a JSON body: the same names and values as the query string had. */
+  function asBody(query: URLSearchParams): string {
+    return JSON.stringify(Object.fromEntries(query));
   }
 
   return {
@@ -575,46 +591,56 @@ export function createApi(options: { basePath: string; getTokens: () => Tokens }
       if (params.sort) query.set("sort", params.sort);
       if (params.cursor) query.set("cursor", params.cursor);
       if (params.size) query.set("size", String(params.size));
-      return request<SearchResponse>(`/api/search?${query.toString()}`);
+      return request<SearchResponse>("/api/search", { method: "POST", body: asBody(query) });
     },
     suggest: (params) => {
       const query = filterQuery(params);
       query.set("limit", String(params.limit ?? 5));
-      return request<SuggestResponse>(`/api/search/suggest?${query.toString()}`);
+      return request<SuggestResponse>("/api/search/suggest", { method: "POST", body: asBody(query) });
     },
     exportHits: (params, format, language) => {
       const query = filterQuery(params);
       if (params.sort) query.set("sort", params.sort);
       query.set("format", format);
       query.set("language", language);
-      return download(`/api/search/export?${query.toString()}`, format);
+      return download("/api/search/export", asBody(query), format);
     },
     status: () => request<PublicStatus>("/api/status"),
     agentConfig: () => request<AgentConfig>("/api/agent/config"),
-    context: (id, q) =>
-      request<ContextResponse>(
-        `/api/context/${encodeURIComponent(id)}?before=2&after=2${q !== undefined && q.length > 0 ? `&q=${encodeURIComponent(q)}` : ""}`,
-      ),
+    context: (id, q) => {
+      const body: Record<string, string> = { before: "2", after: "2" };
+      if (q !== undefined && q.length > 0) body.q = q;
+      return request<ContextResponse>(`/api/context/${encodeURIComponent(id)}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+    },
     rooms: (query, page = {}) => {
-      const parts = [`q=${encodeURIComponent(query)}`];
-      if (page.limit !== undefined) parts.push(`limit=${page.limit}`);
-      if (page.offset !== undefined) parts.push(`offset=${page.offset}`);
-      return request<RoomPage>(`/api/rooms?${parts.join("&")}`);
+      const body: Record<string, string> = { q: query };
+      if (page.limit !== undefined) body.limit = String(page.limit);
+      if (page.offset !== undefined) body.offset = String(page.offset);
+      return request<RoomPage>("/api/rooms", { method: "POST", body: JSON.stringify(body) });
     },
     roomsById: (ids) =>
-      request<{ rooms: RoomInfo[] }>(`/api/rooms?ids=${encodeURIComponent(ids.join(","))}`).then((body) => body.rooms),
+      request<{ rooms: RoomInfo[] }>("/api/rooms", {
+        method: "POST",
+        body: JSON.stringify({ ids: ids.join(",") }),
+      }).then((body) => body.rooms),
     users: (query, page = {}) => {
-      const parts = [`q=${encodeURIComponent(query)}`, `limit=${page.limit ?? 50}`];
-      if (page.offset !== undefined) parts.push(`offset=${page.offset}`);
-      return request<UserPage>(`/api/users/suggest?${parts.join("&")}`);
+      const body: Record<string, string> = { q: query, limit: String(page.limit ?? 50) };
+      if (page.offset !== undefined) body.offset = String(page.offset);
+      return request<UserPage>("/api/users/suggest", { method: "POST", body: JSON.stringify(body) });
     },
     savedEntries: () => request<{ entries: SavedEntry[] }>("/api/saved").then((body) => body.entries),
     savedEntry: (id) =>
       request<{ entry: SavedDetail }>(`/api/saved/${encodeURIComponent(id)}`).then((body) => body.entry),
-    saveSearch: (state) =>
-      request<{ entry: SavedEntry }>("/api/saved", { method: "POST", body: JSON.stringify({ state }) }).then(
-        (body) => body.entry,
-      ),
+    saveSearch: (state, agent = false) =>
+      request<{ entry: SavedEntry }>("/api/saved", {
+        method: "POST",
+        // `agent: true` asks for the answer the person is looking at (2.0.0
+        // point 1). The content stays in the service; only the click asks for it.
+        body: JSON.stringify(agent ? { state, agent: true } : { state }),
+      }).then((body) => body.entry),
     deleteSaved: (id) => request<{ deleted: boolean }>(`/api/saved/${encodeURIComponent(id)}`, { method: "DELETE" }),
     markSavedSeen: (id) =>
       // `keepalive`: the click sets the timestamp; an immediate reload must not

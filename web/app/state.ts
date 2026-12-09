@@ -1,16 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 /**
- * State of the search page: read from the address bar, written into the
- * address bar. One source, so that every state is shareable and a reload
- * restores it.
+ * State of the search page: read from the carrier of the document, written into
+ * the carrier. One source, so that a reload and forward/back restore it.
+ *
+ * Until 1.1.1 the address bar was that carrier. It no longer is (DSFA review,
+ * 2.0.0): an address is written into the access log of every server on the
+ * way — the Rocket.Chat proxy holds each `GET …?q=…` in plain text. The state
+ * therefore travels in `history.state`, which the browser keeps per history
+ * entry and which no request ever carries:
+ *
+ * - the API reads the filters from a POST body (src/search/routes.ts),
+ * - the page keeps its state in `history.state` (the functions below),
+ * - the address keeps only what names no content: `view`, `embed`, `back`.
+ *
+ * An old link with `?q=…` still opens that search once; `legacySearch` reads it
+ * and the caller strips it from the address.
  *
  * Pure functions without DOM access — checked in test/web/app.test.ts.
  */
 
 import type { ClientConfig, RoomHit, SearchHit, SearchResponse } from "./api.ts";
+import { CONTENT_KEYS, STATE_KEY } from "../history-state.ts";
 import { createTranslator, type Translator } from "./i18n.ts";
 import { SYNTAX_FILTER, SYNTAX_MARKS } from "./syntaxMarks.ts";
+
+export { CONTENT_KEYS, STATE_KEY };
 
 export interface UIState {
   q: string;

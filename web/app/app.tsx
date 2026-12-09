@@ -33,7 +33,7 @@ import {
 } from "./api.ts";
 import { FilterChips } from "./filters.tsx";
 import { AgentView } from "./agent/panel.tsx";
-import { HitList, copyToClipboard, type ContextState, type MoreResult } from "./hits.tsx";
+import { HitList, type ContextState, type MoreResult } from "./hits.tsx";
 import { countLabel, hitCountOf } from "./hitcount.ts";
 import { saveFile } from "./download.ts";
 import { Icon } from "./icons.tsx";
@@ -42,6 +42,7 @@ import { SavedSearches } from "./saved.tsx";
 import { DEFAULT_OPENER, ShortcutKeys } from "./shortcuts.tsx";
 import { AdminPanel } from "./admin/panel.tsx";
 import { createTranslator, effectiveLanguage, errorText, warningText, type Translator } from "./i18n.ts";
+import { legacySearch, readCarried, takeHandoff, writeCarried } from "../history-state.ts";
 import {
   addressSearch,
   appendPage,
@@ -232,6 +233,63 @@ function parentIsLoader(): boolean {
   }
 }
 
+/**
+ * The keys that may stand in the frame's own address: they name the view, not
+ * the search. `back` belongs to the frame (K-077), `embed` to its display mode.
+ */
+const FRAME_ADDRESS_KEYS = ["view", "embed", "back"] as const;
+
+/**
+ * The state of this document, taken once at mount.
+ *
+ * `history.state` carries it. An old link that still names it in the address
+ * (bookmark, chat message, a spec's entry) opens that search once; the address
+ * is cleaned in the same step, so the next request of this page carries nothing.
+ */
+function takeCarriedSearch(): string {
+  const carried = readCarried(window.history);
+  if (carried.length > 0) return carried;
+  const legacy = legacySearch(window.location.search);
+  if (legacy.length > 0) {
+    // `kept` stays empty on purpose: the legacy state names content only, and a
+    // non-empty `kept` would delete `embed`/`view`/`back` from the address —
+    // exactly the keys an old shared link carries.
+    writeCarried(window.history, window.location, legacy, false, []);
+    return legacy;
+  }
+  // The standalone display mode hands the state over across the document change.
+  const handoff = takeHandoff(window.sessionStorage);
+  if (handoff.length > 0) {
+    // Also into this document's own entry: a reload of the search page alone must
+    // find it again (2.0.0).
+    writeCarried(window.history, window.location, handoff, false, FRAME_ADDRESS_KEYS);
+  }
+  return handoff;
+}
+
+/** The state of the current history entry; `""` when the entry carries none. */
+function carriedSearch(): string {
+  return readCarried(window.history);
+}
+
+/**
+ * The state this document starts with: the carried search, plus the display
+ * keys from its own address.
+ *
+ * `view`, `embed` and `back` describe the frame, not the search — they keep
+ * standing in the address (K-077) and are read from there. A reload of the frame
+ * alone thus finds its display mode again, and so does the administration in the
+ * content area.
+ */
+function initialFrameState(): UIState {
+  const next = parseState(`?${takeCarriedSearch()}`);
+  const own = new URLSearchParams(window.location.search);
+  next.embed = embedMode(own.get("embed"));
+  next.view = own.get("view") === "admin" ? "admin" : "search";
+  next.back = own.get("back") === "admin" ? "admin" : "search";
+  return next;
+}
+
 export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppProps) {
   const api = useMemo(() => createApi({ basePath, getTokens }), [basePath, getTokens]);
   const [config, setConfig] = useState<ClientConfig | undefined>();
@@ -239,7 +297,12 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
   const [configReady, setConfigReady] = useState(false);
   const [agentConfig, setAgentConfig] = useState<AgentConfig | undefined>();
   const [status, setStatus] = useState<PublicStatus | undefined>();
-  const [state, setState] = useState<UIState>(() => parseState(window.location.search));
+  /**
+   * The state of this document: carried in `history.state`, or — once — from an
+   * old link that still names it in the address. That link is then cleaned, so
+   * the next request of this page carries nothing (2.0.0).
+   */
+  const [state, setState] = useState<UIState>(() => initialFrameState());
   const [text, setText] = useState(state.q);
   const [result, setResult] = useState<SearchResponse | undefined>();
   const [loading, setLoading] = useState(false);
@@ -289,6 +352,13 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
   const [savedActive, setSavedActive] = useState<string | undefined>();
   /** The history that the agent panel shows as a completed round. */
   const [restored, setRestored] = useState<SavedAgent | undefined>();
+  /**
+   * Whether a finished agent answer stands on screen (2.0.0 point 1). It carries
+   * no content: the service keeps the run in a slot and the click moves it into
+   * the store. It decides two things here — that "Save search" is enabled even
+   * without a term, and that the click asks for the answer.
+   */
+  const [agentAnswer, setAgentAnswer] = useState(false);
   /**
    * Counts opened entries. The history comes with its own request;
    * a late answer may not overwrite an entry that the person
@@ -427,16 +497,21 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
   useEffect(() => {
     if (!config || appliedSortDefault.current) return;
     appliedSortDefault.current = true;
-    if (new URLSearchParams(window.location.search).get("sort") !== null) return;
+    if (new URLSearchParams(carriedSearch()).get("sort") !== null) return;
     const preferred = defaultSortOf(config);
     setState((current) => (current.sort === preferred ? current : { ...current, sort: preferred }));
   }, [config]);
 
-  // Back/forward reads the address line anew.
+  // Back/forward reads the state of the history entry anew.
   useEffect(() => {
     const onPop = (): void => {
-      const next = parseState(window.location.search);
-      if (new URLSearchParams(window.location.search).get("sort") === null) next.sort = defaultSortOf(config);
+      const next = parseState(`?${carriedSearch()}`);
+      if (new URLSearchParams(carriedSearch()).get("sort") === null) next.sort = defaultSortOf(config);
+      // Display options belong to the frame, not to the search (see the
+      // `rc-search:apply` handler): they stand in the frame's own address.
+      const own = new URLSearchParams(window.location.search);
+      next.embed = embedMode(own.get("embed"));
+      next.view = own.get("view") === "admin" ? "admin" : "search";
       setState(next);
       setText(next.q);
       setSuggest(undefined);
@@ -561,23 +636,24 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
     (patch: Partial<UIState>) => {
       const next: UIState = { ...state, ...patch };
       const search = addressSearch(next, defaultSortOf(config));
+      // The state travels in `history.state`; the address keeps the display
+      // mode only (2.0.0 — a term in an address is a term in every access log
+      // on the way).
+      const own = serializeState(next, defaultSortOf(config));
       if (next.embed === "home" && window.parent !== window) {
         // In the main area of the start page the client's page leads the
-        // history: it writes the address and creates the entry. The frame
-        // only reports the state, otherwise there would be two histories side by side.
-        // The own address keeps the display mode (embed, view) in doing so: it
-        // is the only source from which the frame pulls it again after a
+        // history: it writes the state and creates the entry. The frame
+        // only reports it, otherwise there would be two histories side by side.
+        // The own history entry keeps the display mode (embed, view) in doing so:
+        // it is the only source from which the frame pulls it again after a
         // forward/back or reload.
-        const own = serializeState(next, defaultSortOf(config));
-        window.history.replaceState(null, "", `${window.location.pathname}${own.length > 0 ? `?${own}` : ""}`);
+        writeCarried(window.history, window.location, own, false, FRAME_ADDRESS_KEYS);
         window.parent.postMessage(
           { type: "rc-search:state", search, push: true, generation: getGeneration?.() ?? 0 },
           window.location.origin,
         );
       } else {
-        const query = serializeState(next, defaultSortOf(config));
-        const url = `${window.location.pathname}${query.length > 0 ? `?${query}` : ""}`;
-        window.history.pushState(null, "", url);
+        writeCarried(window.history, window.location, own, true, FRAME_ADDRESS_KEYS);
       }
       setState(next);
       if (patch.q !== undefined) setText(next.q);
@@ -589,8 +665,11 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
 
   const saveNow = useCallback(
     async (scope: SavedScope): Promise<void> => {
+      // The answer that stands on screen goes along only through the click, and
+      // only when it is still there (2.0.0 point 1).
+      const withAgent = agentAnswer;
       try {
-        const entry = await api.saveSearch(scope);
+        const entry = await api.saveSearch(scope, withAgent);
         setSaved((current) => {
           const merged = withCountsOf(entry, current.find((item) => item.id === entry.id));
           return [merged, ...current.filter((item) => item.id !== entry.id)].slice(0, SAVED_MAX);
@@ -599,6 +678,11 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
         // search" always stands on the entry that matches the address.
         setSavedActive(entry.id);
         setSavedError(false);
+        // The service moved the run into the store; a second click must not ask
+        // for it again. Only when the entry really carries it: after a restart
+        // the slot is gone, and then the offer stays — a retry after the next run
+        // must still be possible.
+        if (withAgent && entry.agent !== undefined) setAgentAnswer(false);
       } catch (reason) {
         // Without a login there is nothing to save; that is not an error of the
         // store and should not appear as one. The clicked scope is caught up
@@ -608,7 +692,7 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
         } else setSavedError(true);
       }
     },
-    [api, getTokens],
+    [api, getTokens, agentAnswer],
   );
 
   const openSaved = useCallback(
@@ -764,18 +848,32 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
     setSavedActive(undefined);
   }, [savedActive, saved, savedScope]);
 
-  // The loader reports the state from the client page's address: forward/back,
-  // reload and a shared link thus arrive in the frame.
+  // The loader reports the state of the main area: forward/back, reload and a
+  // shared link thus arrive in the frame.
   useEffect(() => {
     const onApply = (event: Event): void => {
+      // The message is consumed: a later mount must not apply it again.
+      delete (window as unknown as { __rcsApplyPending?: string }).__rcsApplyPending;
       const search = (event as CustomEvent<{ search?: string }>).detail?.search ?? "";
       const next = parseState(search.length > 0 ? `?${search}` : "");
+      // An empty message is not an update for a frame that carries its own
+      // state: in the overlay the state lives in the frame's entry, and an
+      // empty echo (a reload of the frame, a loader without knowledge) would
+      // wipe the search and an explicit sort (measured 09.12.2026). In the home
+      // area an empty message does mean "the search ended" (K-032).
+      const ownSearch = readCarried(window.history);
+      if (search.length === 0 && ownSearch.length > 0 && new URLSearchParams(window.location.search).get("embed") !== "home") {
+        return;
+      }
       if (new URLSearchParams(search).get("sort") === null) next.sort = defaultSortOf(config);
       // Display options belong to the frame, not to the search state: without them
       // the frame would consider itself standalone and create a second history.
       const own = new URLSearchParams(window.location.search);
       next.embed = embedMode(own.get("embed"));
       next.view = own.get("view") === "admin" ? "admin" : "search";
+      // The frame's own entry carries the state too: a reload of this document
+      // alone must find it again (2.0.0).
+      writeCarried(window.history, window.location, serializeState(next, defaultSortOf(config)), false, FRAME_ADDRESS_KEYS);
       setState(next);
       setText(next.q);
       setSuggest(undefined);
@@ -784,6 +882,10 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
       setContext(undefined);
     };
     window.addEventListener("rc-search:apply", onApply);
+    // The loader's message can arrive before this listener exists (measured
+    // 09.12.2026). It is noted on the window and redeemed here.
+    const pending = (window as unknown as { __rcsApplyPending?: string }).__rcsApplyPending;
+    if (typeof pending === "string") onApply(new CustomEvent("rc-search:apply", { detail: { search: pending } }));
     return () => window.removeEventListener("rc-search:apply", onApply);
   }, [config]);
 
@@ -792,6 +894,11 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
   useEffect(() => {
     if (state.embed !== "home" || window.parent === window) return;
     const search = addressSearch(state, defaultSortOf(config));
+    // An empty state is not reported: on mount the frame may not have received
+    // the loader's state yet (the message races the render), and an empty echo
+    // would overwrite the state the loader had just written into its history
+    // entry — reload and back would then lose the search (measured 09.12.2026).
+    if (search.length === 0) return;
     window.parent.postMessage(
       { type: "rc-search:state", search, push: false, generation: getGeneration?.() ?? 0 },
       window.location.origin,
@@ -1230,8 +1337,6 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
     }
   };
 
-  const copyLink = (): void => copyToClipboard(window.location.href);
-
   const goBack = (): void => {
     // In the loader's frame the loader takes the search out and clears the
     // client page's address (card K-032); that saves reloading the whole
@@ -1247,8 +1352,6 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
       window.location.assign("/home");
     }
   };
-
-  const copyLinkLabel = useMemo(() => t("app.copyLink"), [t]);
 
   const facetsPanel = (
     <SideColumn
@@ -1274,7 +1377,7 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
           onOpen={openSaved}
           onRefresh={refreshSaved}
           onSave={() => void saveNow(savedScope)}
-          saveDisabled={state.q.trim() === "" && !hasAnyFilter(state)}
+          saveDisabled={state.q.trim() === "" && !hasAnyFilter(state) && !agentAnswer}
           onDelete={(entry) => void deleteSaved(entry)}
           onClearAgent={(entry) => void clearSavedAgent(entry)}
           onClearAll={() => void clearSavedAll()}
@@ -1346,10 +1449,6 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
               </button>
               <h1 class="rcs-eyebrow">{t("app.eyebrow")}</h1>
               <div class="rcs-actions">
-                <button type="button" class="rcs-button rcs-button--ghost" onClick={copyLink} title={copyLinkLabel}>
-                  <Icon name="link" />
-                  <span class="rcs-btntext">{t("app.copyLink")}</span>
-                </button>
                 <button
                   type="button"
                   class="rcs-button rcs-button--ghost"
@@ -1618,7 +1717,7 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
                 closeSignal={agentClose}
                 {...(restored !== undefined ? { restore: restored } : {})}
                 restoreSignal={restoreSignal}
-                onDone={reloadSaved}
+                onAnswer={setAgentAnswer}
                 savedState={savedScope}
                 scope={{
                   q: state.q,

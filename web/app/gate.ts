@@ -35,22 +35,21 @@ export type StartOutcome =
   | { kind: "render" }
   /** The service does not answer: a short notice instead of the page. */
   | { kind: "notice" }
-  | { kind: "redirect"; url: string };
+  /**
+   * The state that rides along is `search`: the caller hands it over in the tab
+   * (sessionStorage) before it navigates. A term in the address of the redirect
+   * would be written into the access log of that request (2.0.0).
+   */
+  | { kind: "redirect"; url: string; search: string };
 
 /**
- * The start page with the same search state. `embed` drops out in doing so: it
- * describes the frame, and that is set over there by the loader.
- *
- * An explicit sort choice stays standing, even when it matches the default
- * "newest": which default the instance has set is not known
- * here, and a shared link should sort the same after the redirect.
+ * The start page. Its address carries no search state (2.0.0): the state is
+ * handed over in the tab and taken by the loader from there. Until 1.1.1 it stood
+ * in the address of the redirect, which put the term into the access log of every
+ * server on the way.
  */
-export function homeUrl(search: string): string {
-  const state = parseState(search);
-  const params = new URLSearchParams(addressSearch(state, "newest"));
-  if (new URLSearchParams(search).get("sort") !== null) params.set("sort", state.sort);
-  const query = params.toString();
-  return query.length > 0 ? `${HOME_ROUTE}?${query}` : HOME_ROUTE;
+export function homeUrl(): string {
+  return HOME_ROUTE;
 }
 
 export async function startOutcome(input: StartInput, check: SessionCheck): Promise<StartOutcome> {
@@ -62,17 +61,18 @@ export async function startOutcome(input: StartInput, check: SessionCheck): Prom
   // before K-023; a rejected login appears as an error band of the search.
   if (input.framed) return { kind: "render" };
 
+  const carried = addressSearch(parseState(input.search));
   const embed = embedMode(input.embed);
   // Without a parent frame the page would be "naked" here: no head, no bar,
   // no way back. It belongs in the main area of the start page.
   if (embed === "home" || embed === "overlay") {
-    return { kind: "redirect", url: homeUrl(input.search) };
+    return { kind: "redirect", url: homeUrl(), search: carried };
   }
   if (!input.tokens.userId || !input.tokens.token) {
-    return { kind: "redirect", url: homeUrl(input.search) };
+    return { kind: "redirect", url: homeUrl(), search: carried };
   }
   const verdict = await check();
-  if (verdict === "denied") return { kind: "redirect", url: homeUrl(input.search) };
+  if (verdict === "denied") return { kind: "redirect", url: homeUrl(), search: carried };
   if (verdict === "unreachable") return { kind: "notice" };
   return { kind: "render" };
 }

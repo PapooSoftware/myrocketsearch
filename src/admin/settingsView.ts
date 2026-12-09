@@ -10,7 +10,7 @@
  */
 
 import { SETTINGS, isInfraKey, type SettingOption, type SettingSpec } from "../config/schema.ts";
-import { envValue, lockedKeys, saveSetting, sectionOf, validateSetting } from "../config/settings.ts";
+import { RETIRED_KEYS, envValue, lockedKeys, saveSetting, sectionOf, validateSetting } from "../config/settings.ts";
 import type { SettingsStore } from "../config/store.ts";
 import { ERROR_CODES, HttpError } from "../http/errors.ts";
 
@@ -39,7 +39,7 @@ export interface SettingsItem {
  * The sections in the order of plan section 9. Ids, not words: the interface
  * turns them into a heading in the person's language (admin.section.<id>).
  */
-export const SECTION_ORDER = ["general", "index", "search", "filters", "agent", "privacy", "operations"] as const;
+export const SECTION_ORDER = ["general", "index", "search", "filters", "agent", "saved", "privacy", "operations"] as const;
 
 function valueOf(spec: SettingSpec, env: NodeJS.ProcessEnv, store: SettingsStore): SettingsItem {
   const fromEnv = envValue(env, spec.env);
@@ -155,6 +155,10 @@ export function applySettings(
     }
     const spec = SETTINGS.find((entry) => entry.key === key);
     if (!spec) {
+      // A cached administration bundle may still send a key the schema retired
+      // (src/config/settings.ts). It is dropped, exactly as it is dropped on
+      // load, and it does not take the neighbouring values down with it.
+      if (RETIRED_KEYS.has(key)) continue;
       unknownHit = true;
       errors.push(`${key}: unknown key.`);
       continue;

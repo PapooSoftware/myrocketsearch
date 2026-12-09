@@ -422,7 +422,7 @@ test("version, metadata and CHANGELOG agree (K-097)", () => {
 const composeService = (compose, name) => {
   const lines = compose.split("\n");
   const start = lines.findIndex((line) => line.trimEnd() === `  ${name}:`);
-  assert.notEqual(start, -1, `deploy/compose.example.yml has no service "${name}"`);
+  assert.notEqual(start, -1, `the compose file has no service "${name}"`);
   const rest = lines.slice(start + 1);
   const end = rest.findIndex((line) => /^ {0,2}\S/.test(line));
   return (end === -1 ? rest : rest.slice(0, end)).join("\n");
@@ -563,4 +563,71 @@ test("a workflow that starts the image binds the service to all interfaces", () 
     }
   }
   assert.ok(runs >= 2, `expected the CI and the release smoke test, found ${runs}`);
+});
+
+/** The names of all services of a compose file, in the order of the file. */
+const serviceNames = (compose) => {
+  const lines = compose.split("\n");
+  const start = lines.findIndex((line) => /^services:\s*$/.test(line));
+  assert.notEqual(start, -1, "no services block");
+  const names = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^\S/.test(line)) break;
+    const match = /^ {2}([A-Za-z0-9_.-]+):\s*$/.exec(line);
+    if (match) names.push(match[1]);
+  }
+  return names;
+};
+
+/** The lines of a top-level anchor, up to the next key without indentation. */
+const anchorBlock = (compose, name) => {
+  const lines = compose.split("\n");
+  const start = lines.findIndex((line) => line.trimEnd() === `x-logging: &${name}`);
+  assert.notEqual(start, -1, `no top-level anchor "x-logging: &${name}"`);
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => /^\S/.test(line));
+  return (end === -1 ? rest : rest.slice(0, end)).join("\n");
+};
+
+test("every service rotates its log files (2.0.0)", () => {
+  // Docker's json-file driver keeps a container's log forever without options, so
+  // an installation filled the disk with its own access log. Measured on the first
+  // production installation: rc-search wrote about 6.7 MB per day. Both stacks
+  // carry the same bound, and it has to hold 14 days at that rate with room to
+  // spare — a smaller cap would cut the period the data protection review asks for.
+  const MEASURED_BYTES_PER_DAY = 6.7 * 1024 ** 2;
+  const DAYS = 14;
+  for (const path of ["deploy/compose.example.yml", "deploy/smoke/compose.yml"]) {
+    const compose = readFileSync(join(root, path), "utf8");
+    const anchor = /^x-logging:\s*&([\w-]+)\s*$/m.exec(compose);
+    assert.ok(anchor, `${path}: no top-level x-logging anchor to share the rotation`);
+    const name = anchor[1];
+    const block = anchorBlock(compose, name);
+    assert.match(block, /^\s+driver:\s*json-file\s*$/m, `${path}: the anchor does not name the json-file driver`);
+    const size = /^\s+max-size:\s*"?([^"\s]+)"?\s*$/m.exec(block);
+    const files = /^\s+max-file:\s*"?(\d+)"?\s*$/m.exec(block);
+    assert.ok(size, `${path}: the anchor names no max-size`);
+    assert.ok(files, `${path}: the anchor names no max-file`);
+    const cap = sizeInBytes(size[1], `${path} max-size`) * Number(files[1]);
+    assert.ok(
+      cap >= DAYS * MEASURED_BYTES_PER_DAY,
+      `${path}: ${size[1]} x ${files[1]} = ${Math.round(cap / 1024 ** 2)} MB, less than ${DAYS} days at ${MEASURED_BYTES_PER_DAY / 1024 ** 2} MB per day`,
+    );
+    const names = serviceNames(compose);
+    assert.ok(names.length >= 5, `${path}: found only ${names.length} services`);
+    for (const service of names) {
+      // A service without the block keeps its log forever; one with its own
+      // inline block can drift from the shared bound.
+      assert.match(
+        composeService(compose, service),
+        new RegExp(`^ {4}logging: \\*${name}$`, "m"),
+        `${path}: service "${service}" does not use the shared log rotation`,
+      );
+    }
+  }
+  // The documentation carries the measurement the sizing rests on. Without it the
+  // next person changes the numbers without knowing what they were for.
+  const docs = readFileSync(join(root, "docs", "operations.md"), "utf8");
+  assert.match(docs, /6\.7 MB/, "docs/operations.md does not name the measured rate the rotation is sized for");
+  assert.match(docs, /max-file/, "docs/operations.md does not name the rotation options");
 });

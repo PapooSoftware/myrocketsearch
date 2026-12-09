@@ -24,11 +24,11 @@ then pull the image:
 
 ```bash
 cd myrocketsearch
-# 1. the files of the new release (replace 1.1.1 / v1.1.1 with the new tag)
+# 1. the files of the new release (replace 2.0.0 / v2.0.0 with the new tag)
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.1/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v2.0.0/deploy/compose.example.yml -o compose.yml
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.1/deploy/env.example -o env.example
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v2.0.0/deploy/env.example -o env.example
 
 # 2. keep the image that is running now, for a rollback - before MRS_VERSION in
 #    .env changes
@@ -51,7 +51,7 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:1.1.1 init
+  ghcr.io/papoosoftware/myrocketsearch:2.0.0 init
 
 # 5. switch
 docker compose pull
@@ -67,6 +67,36 @@ walks through that.
 
 Settings in `data.sqlite` and the index survive. The indexer resumes the change
 stream at the stored position.
+
+## 1.1.1 → 2.0.0: new compose file, no `init` change, check direct API callers
+
+2.0.0 is a major version because the public HTTP API changed: search,
+suggestions, export, context, rooms, users and the header room list take their
+parameters in a POST body, and a GET answers **405**. The web interface and
+Rocket.Chat need nothing; a script or integration that calls these endpoints
+directly must switch to POST before the update.
+
+Update as in the normal case above. Fetch the new `compose.yml`: it adds log
+rotation for every service (`json-file`, 10 × 10 MB). Docker applies logging
+options only when it creates a container, so `docker compose up -d` recreates
+all services of this installation once; Rocket.Chat itself is not touched.
+`init` has nothing to write. The `env.example` brings no new variable.
+
+What changes for the people using the search:
+
+- The search term no longer appears in the address; reload, back and forward
+  keep the search through the browser's history entry. An old link with `?q=…`
+  still opens the search once and is then cleaned from the address. The
+  **Copy link** button is gone.
+- An agent answer is stored in the saved searches only when the person clicks
+  **Save search**; stored answers expire after `saved.agentRetentionDays` (30)
+  and are shown only while all their sources are still readable.
+- A short network drop pauses the agent answer instead of ending it.
+
+Two settings worth a look after the update: `agent.maxRunSeconds` (total time
+of one agent run, default 90 s) and `saved.agentRetentionDays`. The retired
+`privacy.auditRetentionDays` may stay in an existing settings store; it is
+ignored.
 
 ## 1.1.0 → 1.1.1: the normal case
 
@@ -202,9 +232,9 @@ docker volume ls | grep -E 'mrs-opensearch-data|mrs-search-data'   # still there
 
 # 2. the files of the new release, as in the normal case
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.1/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v2.0.0/deploy/compose.example.yml -o compose.yml
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v1.1.1/deploy/env.example -o env.example
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v2.0.0/deploy/env.example -o env.example
 
 # 3. one init run: it keeps the name, pins the old volume names and keeps 8080
 docker run --rm -it --network host \
@@ -213,7 +243,7 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:1.1.1 init
+  ghcr.io/papoosoftware/myrocketsearch:2.0.0 init
 
 # 4. the new variables are in .env; set MRS_VERSION to the new tag
 grep -E 'COMPOSE_PROJECT_NAME|RCSEARCH_HOST_PORT|RCSEARCH_(OPENSEARCH|SEARCH)_VOLUME' .env

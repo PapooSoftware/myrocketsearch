@@ -372,6 +372,23 @@ describe("Administration: settings", () => {
     await app.close();
   });
 
+  it("a key the schema retired is dropped, the rest is saved (2.0.0)", async () => {
+    // A cached administration bundle may still submit privacy.auditRetentionDays
+    // after the update. It must not take the whole request down with it: the key
+    // is dropped exactly as it is dropped on load, and the neighbour is saved.
+    const { app, store } = build();
+    const response = await app.inject({
+      method: "PUT",
+      url: "/rc-search/api/admin/settings",
+      headers: headers("admin"),
+      payload: { values: { "privacy.auditRetentionDays": "30", "ui.displayMode": "overlay" } },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(store.get("ui.displayMode")).toBe("overlay");
+    expect(store.get("privacy.auditRetentionDays")).toBeUndefined();
+    await app.close();
+  });
+
   it("a pure validation error stays 400 even when another setting is locked by the environment", async () => {
     // The status follows the cause, not whether an environment variable is set
     // somewhere.

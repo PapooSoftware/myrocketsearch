@@ -74,8 +74,8 @@ export interface AgentViewProps {
   restore?: SavedAgent;
   /** Every change restores the history, also the same entry twice. */
   restoreSignal?: number;
-  /** Reports the completion of a run; the saved search then carries the history. */
-  onDone?: () => void;
+  /** Reports whether a finished answer stands on screen; the page offers "Save search" then. */
+  onAnswer?: (available: boolean) => void;
   /** The search state the question belongs to (K-024); it goes along to the service. */
   savedState?: SavedScope;
 }
@@ -87,10 +87,18 @@ export interface Turn {
   question: string;
   answer: string;
   citations: Map<number, AgentCitation>;
+  /**
+   * The addresses that stand in the text of a message delivered in this run
+   * (DSFA R5). Only they may stay clickable in the answer; a saved turn brings
+   * none along, because its delivered messages are gone.
+   */
+  links: Set<string>;
   /** Text beginning per number, loaded afterwards from the message's context. */
   texts: Map<number, string>;
   status?: string;
   phase: Phase;
+  /** The connection is gone; the run continues when it comes back (2.0.0). */
+  paused?: boolean;
   /** Only the code: the sentence for it stands in web/i18n (K-101a). */
   error?: { code: string };
   /** Number of hits that went along as context (K-031); absent without hits. */
@@ -105,6 +113,11 @@ export interface Turn {
   truncatedByLimit?: boolean;
   /** True when the turn stems from a saved search (K-024). */
   restored?: boolean;
+  /**
+   * True when the saved answer was withheld because a cited source is gone
+   * (2.0.0 point 3): the question stands, the text does not.
+   */
+  sourcesGone?: boolean;
 }
 
 /**
@@ -131,11 +144,17 @@ export function restoredTurn(saved: SavedAgent, id: number): Turn {
   return {
     id,
     question: saved.question,
-    answer: saved.answer,
+    // Without text the service withheld it: a source of the answer is gone
+    // (2.0.0 point 3). The notice stands where the answer would be.
+    answer: saved.answer ?? "",
     citations,
+    // A restored turn carries no delivered messages, so nothing is proven to
+    // have stood in the chat (DSFA R5): its links render as text.
+    links: new Set<string>(),
     texts: new Map(),
     phase: "done",
     restored: true,
+    ...(saved.sourcesUnavailable === true ? { sourcesGone: true } : {}),
   };
 }
 
@@ -298,7 +317,9 @@ export function Sources({ t, language, citations, texts, onJump }: SourcesProps)
 }
 
 function peekText(turn: Turn, t: Translator): string {
-  if (turn.phase === "running") return turn.status ?? t("agent.statusStart");
+  if (turn.phase === "running") {
+    return turn.paused === true ? t("agent.paused") : turn.status ?? t("agent.statusStart");
+  }
   if (turn.phase === "error") {
     // The turn is closed; the sentence for the code stands in the language of the interface.
     return turn.error === undefined ? t("agent.statusStart") : agentErrorText(turn.error.code, t);
@@ -336,6 +357,14 @@ export function AgentView(props: AgentViewProps) {
   /** A running drag: starting height and pointer position. */
   const dragRef = useRef<{ startY: number; startHeight: number } | null>(null);
   const abort = useRef<AbortController | null>(null);
+  /**
+   * Whether the open run produced text, and whether it names a source. The
+   * service keeps only answers with a source in its slot (it could never check
+   * the text again otherwise, 2.0.0 point 3), so the page offers saving exactly
+   * those — no offer for what the click cannot deliver.
+   */
+  const answered = useRef(false);
+  const cited = useRef(false);
   const nextId = useRef(1);
   const convRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -348,6 +377,12 @@ export function AgentView(props: AgentViewProps) {
   const contextCount = turns.length === 0 ? undefined : turns[turns.length - 1]?.contextCount;
 
   const running = turns.some((turn) => turn.phase === "running");
+  /**
+   * The run the service named, together with the attempt that owns it. The stop
+   * needs the id to end the run there (2.0.0); the attempt is kept so that a
+   * superseded attempt cannot wipe the id of a newer question.
+   */
+  const runRef = useRef<{ id: string; controller: AbortController } | undefined>(undefined);
   const scopeKey = [
     scope.q,
     scope.rooms.join(","),
@@ -361,6 +396,24 @@ export function AgentView(props: AgentViewProps) {
   const stop = (): void => {
     abort.current?.abort();
     abort.current = null;
+    // Since 2.0.0 a closed connection no longer ends a run at the service, so
+    // the stop has to say so itself. `keepalive` lets the request outlive a page
+    // that is being left.
+    const run = runRef.current;
+    runRef.current = undefined;
+    const runId = run?.id;
+    if (runId === undefined) return;
+    const tokens = getTokens();
+    const headers: Record<string, string> = {};
+    if (tokens.userId && tokens.token) {
+      headers["X-User-Id"] = tokens.userId;
+      headers["X-Auth-Token"] = tokens.token;
+    }
+    void fetch(`${basePath}/api/agent/runs/${encodeURIComponent(runId)}`, {
+      method: "DELETE",
+      keepalive: true,
+      headers,
+    }).catch(() => undefined);
   };
 
   /** The largest height that still brings the panel onto the page. */
@@ -489,10 +542,13 @@ export function AgentView(props: AgentViewProps) {
     }
     if (lastScope.current.key === scopeKey) return;
     lastScope.current = { key: scopeKey };
-    abort.current?.abort();
-    abort.current = null;
+    // stop(), not abort(): since 2.0.0 a dropped connection does not end the run
+    // at the provider, so the explicit stop has to be sent here too.
+    stop();
     setTurns([]);
     setOpen(false);
+    // The run belonged to the search above; the offer to save it goes with it.
+    props.onAnswer?.(false);
   }, [scopeKey]);
 
   // When leaving the page the request is also aborted at the provider.
@@ -588,6 +644,12 @@ export function AgentView(props: AgentViewProps) {
     setTurns((current) => [...current, turn]);
     setOpen(true);
     void loadTexts(id, turn.citations);
+    // What stands on screen now is the stored history, not a run: the offer
+    // belongs to a run and would otherwise let a click overwrite the entry with
+    // a different answer (2.0.0 point 1).
+    answered.current = false;
+    cited.current = false;
+    props.onAnswer?.(false);
   }, [restoreSignal]);
 
   const onEvent = (id: number, event: AgentEvent, sink: Map<number, AgentCitation>): void => {
@@ -595,8 +657,19 @@ export function AgentView(props: AgentViewProps) {
       case "status":
         patch(id, (turn) => ({ ...turn, status: event.text }));
         return;
+      case "paused":
+        // The connection is gone, the run is not: no error, only a quiet note.
+        patch(id, (turn) => ({ ...turn, paused: true }));
+        return;
+      case "resumed":
+        patch(id, (turn) => ({ ...turn, paused: false }));
+        return;
       case "text":
+        if (event.text.length > 0) answered.current = true;
         queueText(id, event.text);
+        return;
+      case "links":
+        patch(id, (turn) => ({ ...turn, links: new Set([...turn.links, ...event.urls]) }));
         return;
       case "citation": {
         const citation: AgentCitation = { n: event.n, id: event.id };
@@ -604,6 +677,7 @@ export function AgentView(props: AgentViewProps) {
         if (event.ts !== undefined) citation.ts = event.ts;
         if (event.author !== undefined) citation.author = event.author;
         sink.set(event.n, citation);
+        cited.current = true;
         patch(id, (turn) => ({ ...turn, citations: new Map(turn.citations).set(event.n, citation) }));
         return;
       }
@@ -630,9 +704,10 @@ export function AgentView(props: AgentViewProps) {
           else delete next.truncatedByLimit;
           return next;
         });
-        // The service appended the history in the storage; the list in the
-        // frame fetches the new state (K-024).
-        props.onDone?.();
+        // The service kept the finished run; the click on "Save search" is what
+        // stores it (2.0.0 point 1). Offered only when words arrived and the
+        // answer names a source — without one the service keeps nothing.
+        props.onAnswer?.(answered.current && cited.current);
         return;
       }
       case "error":
@@ -644,6 +719,8 @@ export function AgentView(props: AgentViewProps) {
           error: event.code === "aborted" ? undefined : { code: event.code },
           status: undefined,
         }));
+        // A broken run leaves no history behind, only its first pieces.
+        props.onAnswer?.(false);
         return;
     }
   };
@@ -666,6 +743,7 @@ export function AgentView(props: AgentViewProps) {
         question: trimmed,
         answer: "",
         citations: new Map(),
+        links: new Set<string>(),
         texts: new Map(),
         status: t("agent.statusStart"),
         phase: "running",
@@ -674,6 +752,8 @@ export function AgentView(props: AgentViewProps) {
     ]);
     setDraft("");
     setOpen(true);
+    answered.current = false;
+    cited.current = false;
 
     const controller = new AbortController();
     abort.current = controller;
@@ -687,6 +767,15 @@ export function AgentView(props: AgentViewProps) {
       ...(history.length > 0 ? { history } : {}),
       signal: controller.signal,
       onEvent: (event) => onEvent(id, event, sink),
+      onRun: (runId) => {
+        if (runId !== undefined) {
+          runRef.current = { id: runId, controller };
+          return;
+        }
+        // Only the attempt that owns the stored id may clear it: a superseded
+        // attempt still waiting for its backoff must not wipe the next run.
+        if (runRef.current?.controller === controller) runRef.current = undefined;
+      },
     })
       .catch(() => undefined)
       .finally(() => {
@@ -717,6 +806,10 @@ export function AgentView(props: AgentViewProps) {
     stop();
     setTurns([]);
     setDraft("");
+    answered.current = false;
+    cited.current = false;
+    // What the person started anew is no longer on screen, so nothing to save.
+    props.onAnswer?.(false);
   };
 
   const jump = (citation: AgentCitation): void => {
@@ -868,15 +961,21 @@ export function AgentView(props: AgentViewProps) {
             <div class="rcs-agturn" key={turn.id}>
               <p class="rcs-agq">{turn.question}</p>
               {turn.phase === "running" ? (
-                <p class="rcs-agstatus" role="status" data-rcs-agent-status="running">
+                <p
+                  class="rcs-agstatus"
+                  role="status"
+                  data-rcs-agent-status="running"
+                  {...(turn.paused === true ? { "data-rcs-agent-paused": "true" } : {})}
+                >
                   <span class="rcs-agspin" aria-hidden="true" />
-                  {turn.status ?? t("agent.statusStart")}
+                  {turn.paused === true ? t("agent.paused") : turn.status ?? t("agent.statusStart")}
                 </p>
               ) : null}
               {turn.answer.length > 0 ? (
                 <AgentMarkdown
                   text={turn.answer}
                   citations={turn.citations}
+                  links={turn.links}
                   running={turn.phase === "running"}
                   onCite={(n) => {
                     const citation = turn.citations.get(n);
@@ -905,6 +1004,12 @@ export function AgentView(props: AgentViewProps) {
               {turn.phase === "aborted" ? (
                 <p class="rcs-agmeta" data-rcs-agent-aborted="true">
                   {t("agent.aborted")}
+                </p>
+              ) : null}
+
+              {turn.sourcesGone === true ? (
+                <p class="rcs-agmeta" data-rcs-agent-sources-gone="true">
+                  {t("agent.sourcesGone")}
                 </p>
               ) : null}
 

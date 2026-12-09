@@ -15,8 +15,9 @@ import { describe, expect, it } from "vitest";
 import { AuthService, type FetchLike } from "../../src/auth/user.ts";
 import { MemoryStore } from "../../src/config/store.ts";
 import { ProviderStore } from "../../src/admin/providers.ts";
-import { memorySavedStore, type SavedStore } from "../../src/saved/store.ts";
-import { registerAgentRoutes, frame, type AgentRouteSettings } from "../../src/agent/routes.ts";
+import { memoryPendingAgents, type PendingAgents } from "../../src/saved/pending.ts";
+import { registerAgentRoutes, type AgentRouteSettings } from "../../src/agent/routes.ts";
+import { frame } from "../../src/agent/runs.ts";
 import type { AgentEvent, RunOptions } from "../../src/agent/run.ts";
 import type { SearchClient } from "../../src/search/query.ts";
 
@@ -45,6 +46,7 @@ const settings: AgentRouteSettings = {
   roomTypes: ["c", "p"],
   maxSteps: 3,
   maxMessages: 20,
+  maxRunSeconds: 90,
   systemPrompt: "Answer briefly.",
   requestsPerDay: 2,
   warnExternal: true,
@@ -63,7 +65,8 @@ function build(
     state?: MemoryStore;
     now?: () => Date;
     run?: Parameters<typeof registerAgentRoutes>[1]["run"];
-    saved?: SavedStore;
+    /** The slot of the last run; the route fills it, the click moves it (2.0.0 point 1). */
+    pending?: PendingAgents;
     messages?: Parameters<typeof registerAgentRoutes>[1]["messages"];
   } = {},
 ) {
@@ -119,7 +122,7 @@ function build(
     threads: { thread: async () => [] },
     roomTypes: { typesFor: async (rids: string[]) => new Map(rids.map((rid) => [rid, "c"])) },
     now: options.now ?? (() => new Date("2026-12-02T09:00:00Z")),
-    ...(options.saved !== undefined ? { saved: options.saved } : {}),
+    ...(options.pending !== undefined ? { pending: options.pending } : {}),
     run:
       options.run ??
       (async function* (input: RunOptions) {
@@ -142,6 +145,14 @@ describe("SSE frame", () => {
     expect(text.split("\n").filter((line) => line.startsWith("data:"))).toHaveLength(1);
     expect(text.startsWith("event: text\n")).toBe(true);
     expect(text.endsWith("\n\n")).toBe(true);
+  });
+
+  it("carries the sequence number in front of the event, so a lost client can resume", () => {
+    const text = frame({ type: "text", text: "hello" }, 7);
+    expect(text.split("\n")[0]).toBe("id: 7");
+    expect(text).toContain("event: text\n");
+    // Without a number the frame stays what it was: nothing to resume from.
+    expect(frame({ type: "text", text: "hello" }).startsWith("event: text")).toBe(true);
   });
 });
 
@@ -292,6 +303,37 @@ describe("POST /api/agent: events", () => {
     await app.close();
   });
 
+  it("the run gets its total time from agent.maxRunSeconds (2.0.0)", async () => {
+    const { app, seen } = build({ settings: { maxRunSeconds: 600 } });
+    await app.inject({
+      method: "POST",
+      url: "/rc-search/api/agent",
+      headers: headers("user"),
+      payload: { question: "Invoice?" },
+    });
+    expect(seen[0]?.maxRunMs).toBe(600_000);
+    await app.close();
+  });
+
+  it("bounds the total time to 10 s … 3600 s", async () => {
+    for (const [value, expected] of [
+      [0, 10_000],
+      [5, 10_000],
+      [90, 90_000],
+      [7200, 3_600_000],
+    ] as const) {
+      const { app, seen } = build({ settings: { maxRunSeconds: value } });
+      await app.inject({
+        method: "POST",
+        url: "/rc-search/api/agent",
+        headers: headers("user"),
+        payload: { question: "Invoice?" },
+      });
+      expect(seen[0]?.maxRunMs, `agent.maxRunSeconds = ${value}`).toBe(expected);
+      await app.close();
+    }
+  });
+
   it("the prompt language follows the account, not the installation (K-096)", async () => {
     // One index serves everybody, but the words a person reads are their own:
     // the answer language and the search operators follow the account language.
@@ -333,6 +375,21 @@ describe("POST /api/agent: events", () => {
     });
     // A modified client may not force an external profile; the body ignores the
     // field instead of rejecting or obeying it.
+    expect(response.statusCode).toBe(200);
+    expect(seen).toHaveLength(1);
+    await app.close();
+  });
+
+  it("an empty agent.defaultProvider falls back to the profile of the administration", async () => {
+    // The field in the administration can be cleared; a stored empty value then
+    // must not shadow the profile that is set as default.
+    const { app, seen } = build({ settings: { defaultProvider: "" } });
+    const response = await app.inject({
+      method: "POST",
+      url: "/rc-search/api/agent",
+      headers: headers("user"),
+      payload: { question: "Invoice?" },
+    });
     expect(response.statusCode).toBe(200);
     expect(seen).toHaveLength(1);
     await app.close();
@@ -408,70 +465,6 @@ describe("POST /api/agent: events", () => {
   });
 });
 
-describe("POST /api/agent: connection abort", () => {
-  it("a closed browser releases the one-request latch again", async () => {
-    const state = new MemoryStore();
-    const providers = new ProviderStore(state, { secretKey: "test-secret" });
-    providers.save({ id: "privat", name: "P", baseUrl: "https://llm.invalid/v1", model: "m", apiKey: "sk" });
-    providers.setDefault("privat");
-    let calls = 0;
-    const app = Fastify();
-    registerAgentRoutes(app, {
-      basePath: "/rc-search",
-      auth: new AuthService({
-        rcApiUrl: "http://rc.invalid",
-        subscriptions: { roomsFor: async () => new Set(["channel"]) },
-        cacheSeconds: 0,
-        fetchImpl,
-      }),
-      settings: () => settings,
-      providers,
-      state,
-      search: {} as SearchClient,
-      alias: "rcsearch-messages",
-      searchConfig: { pageSize: 25, recencyWeight: 0.2, recencyHalfLifeDays: 180 },
-      messages: { findMessage: async () => undefined, neighbours: async () => ({ before: [], after: [] }) },
-      rooms: { listFor: async () => [], listByIds: async () => [] },
-      threads: { thread: async () => [] },
-      roomTypes: { typesFor: async (rids: string[]) => new Map(rids.map((rid) => [rid, "c"])) },
-      run: async function* () {
-        calls += 1;
-        if (calls === 1) {
-          yield { type: "status", text: "working" };
-          // The first run stays open; the client disconnects.
-          await new Promise(() => undefined);
-        }
-        yield { type: "done", steps: 0, delivered: 0, citations: [] };
-      },
-    });
-    await app.listen({ port: 0, host: "127.0.0.1" });
-    const address = app.server.address();
-    if (address === null || typeof address === "string") throw new Error("no port");
-    const url = `http://127.0.0.1:${address.port}/rc-search/api/agent`;
-
-    const controller = new AbortController();
-    const first = await fetch(url, {
-      method: "POST",
-      headers: { ...headers("user"), "content-type": "application/json" },
-      body: JSON.stringify({ question: "First?" }),
-      signal: controller.signal,
-    });
-    const reader = first.body?.getReader();
-    await reader?.read();
-    controller.abort();
-    await new Promise((resolve) => setTimeout(resolve, 150));
-
-    const second = await fetch(url, {
-      method: "POST",
-      headers: { ...headers("user"), "content-type": "application/json" },
-      body: JSON.stringify({ question: "Second?" }),
-    });
-    expect(second.status).toBe(200);
-    expect(await second.text()).toContain("event: done");
-    await app.close();
-  });
-});
-
 describe("GET /api/agent/config", () => {
   it("reports the profile and the warning about external providers to those entitled", async () => {
     const { app } = build({ profile: { external: true } });
@@ -499,7 +492,7 @@ describe("GET /api/agent/config", () => {
 });
 
 describe("POST /api/agent: abort", () => {
-  it("an aborted stream reaches the run and releases the lock immediately", async () => {
+  it("an explicit stop reaches the run and releases the lock immediately", async () => {
     let sawAbort = false;
     const { app } = build({
       run: async function* (input: RunOptions) {
@@ -524,12 +517,22 @@ describe("POST /api/agent: abort", () => {
       });
       const opened = new Promise<IncomingMessage>((resolve) => first.on("response", resolve));
       first.end(JSON.stringify({ question: "Very slowly please" }));
-      (await opened).resume();
+      const response = await opened;
+      const runId = String(response.headers["x-agent-run"]);
+      response.resume();
       await new Promise((resolve) => setTimeout(resolve, 200));
-      // Orderly connection end like a browser on stop (no reset).
+
+      // Since 2.0.0 a lost connection no longer ends the run: the person's stop
+      // says so itself, in the request that carries no body.
+      const stopped = await app.inject({
+        method: "DELETE",
+        url: `/rc-search/api/agent/runs/${runId}`,
+        headers: { "x-user-id": "u-user", "x-auth-token": "user" },
+      });
+      expect(stopped.statusCode).toBe(200);
       first.socket!.end();
       for (let i = 0; i < 40 && !sawAbort; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(sawAbort, "the abort reaches the running agent run").toBe(true);
+      expect(sawAbort, "the stop reaches the running agent run").toBe(true);
 
       const second = await app.inject({
         method: "POST",
@@ -537,21 +540,22 @@ describe("POST /api/agent: abort", () => {
         headers: headers("user"),
         payload: { question: "Once more" },
       });
-      expect(second.statusCode, "the lock is free after the abort").toBe(200);
+      expect(second.statusCode, "the lock is free after the stop").toBe(200);
     } finally {
       await app.close();
     }
   });
 });
 
-describe("history in the saved search (K-024)", () => {
+describe("history of a run and the click (2.0.0 point 1)", () => {
   const state = { q: "Invoice", rooms: [] as string[], authors: [] as string[], hasFile: false };
+  /** The same state as the route reads it: the slot is keyed by these values. */
+  const scope = { ...state, authorsFree: [], after: "", before: "", threads: "include" as const, sort: "newest" as const };
 
-  it("appends the history after done to the entry with the same search scope", async () => {
-    const saved = memorySavedStore();
-    saved.save("u-user", { ...state, authorsFree: [], after: "", before: "", threads: "include", sort: "newest" });
+  it("keeps the finished run in the slot for the click on 'Save search'", async () => {
+    const pending = memoryPendingAgents();
     const { app } = build({
-      saved,
+      pending,
       script: [
         { type: "text", text: "The invoice came to 120 euros [1]." },
         { type: "citation", n: 1, id: "mrs-message-1", author: "Test person", room: "mrs-channel" },
@@ -565,44 +569,18 @@ describe("history in the saved search (K-024)", () => {
       payload: { question: "Invoice?", state },
     });
     expect(response.statusCode).toBe(200);
-    const entries = saved.list("u-user");
-    expect(entries).toHaveLength(1);
-    // The list carries only the question; answer and sources stand on the entry.
-    expect(entries[0]?.agent).toEqual({ question: "Invoice?", at: "2026-12-02T09:00:00.000Z" });
-    const full = saved.get("u-user", entries[0]!.id);
-    expect(full?.agent?.answer).toBe("The invoice came to 120 euros [1].");
-    expect(full?.agent?.citations).toEqual([
-      { n: 1, id: "mrs-message-1", author: "Test person", room: "mrs-channel" },
-    ]);
+    // Question, answer and sources wait for the click — nothing is stored yet.
+    expect(pending.take("u-user", scope)).toEqual({
+      question: "Invoice?",
+      answer: "The invoice came to 120 euros [1].",
+      citations: [{ n: 1, id: "mrs-message-1", author: "Test person", room: "mrs-channel" }],
+    });
     await app.close();
   });
 
-  it("creates an entry when the search was never saved", async () => {
-    const saved = memorySavedStore();
-    const { app } = build({
-      saved,
-      script: [
-        { type: "text", text: "No [1]." },
-        { type: "citation", n: 1, id: "mrs-message-2" },
-        { type: "done", steps: 1, delivered: 1, citations: [1] },
-      ],
-    });
-    await app.inject({
-      method: "POST",
-      url: "/rc-search/api/agent",
-      headers: headers("user"),
-      payload: { question: "Is there a cancellation?", state },
-    });
-    const entries = saved.list("u-user");
-    expect(entries).toHaveLength(1);
-    expect(entries[0]?.q).toBe("Invoice");
-    expect(saved.get("u-user", entries[0]!.id)?.agent?.answer).toBe("No [1].");
-    await app.close();
-  });
-
-  it("saves nothing without state in the body", async () => {
-    const saved = memorySavedStore();
-    const { app } = build({ saved });
+  it("keeps nothing without state in the body", async () => {
+    const pending = memoryPendingAgents();
+    const { app } = build({ pending });
     const response = await app.inject({
       method: "POST",
       url: "/rc-search/api/agent",
@@ -610,13 +588,51 @@ describe("history in the saved search (K-024)", () => {
       payload: { question: "Invoice?" },
     });
     expect(response.statusCode).toBe(200);
-    expect(saved.list("u-user")).toHaveLength(0);
+    expect(pending.take("u-user", scope), "without a scope nobody can claim it").toBeUndefined();
+    await app.close();
+  });
+
+  it("keeps nothing when the answer stayed empty", async () => {
+    const pending = memoryPendingAgents();
+    const { app } = build({
+      pending,
+      script: [{ type: "done", steps: 0, delivered: 0, citations: [] }],
+    });
+    await app.inject({
+      method: "POST",
+      url: "/rc-search/api/agent",
+      headers: headers("user"),
+      payload: { question: "Invoice?", state },
+    });
+    expect(pending.take("u-user", scope), "an empty answer is no history").toBeUndefined();
+    await app.close();
+  });
+
+  it("keeps nothing when the answer names no source", async () => {
+    const pending = memoryPendingAgents();
+    const { app } = build({
+      pending,
+      script: [
+        { type: "text", text: "The channel is called test-channel." },
+        { type: "done", steps: 1, delivered: 0, citations: [] },
+      ],
+    });
+    await app.inject({
+      method: "POST",
+      url: "/rc-search/api/agent",
+      headers: headers("user"),
+      payload: { question: "What is the channel called?", state },
+    });
+    // Without a source the answer text can never be checked again (2.0.0 point
+    // 3), so it does not become a stored history: the click then stores the
+    // search alone.
+    expect(pending.take("u-user", scope), "an unsourced answer is not history").toBeUndefined();
     await app.close();
   });
 
   it("rejects an invalid state with 400 before the provider runs", async () => {
-    const saved = memorySavedStore();
-    const { app, seen } = build({ saved });
+    const pending = memoryPendingAgents();
+    const { app, seen } = build({ pending });
     const response = await app.inject({
       method: "POST",
       url: "/rc-search/api/agent",

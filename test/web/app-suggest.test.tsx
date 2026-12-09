@@ -41,14 +41,21 @@ const EMPTY_RESULT = { total: 0, hits: [], facets: { rooms: [], authors: [] }, w
 
 let host: HTMLElement | undefined;
 let asked: string[] = [];
+/** The body of each request: since 2.0.0 the filters travel there, not in the address. */
+let bodies: Array<Record<string, string>> = [];
 
 /** Answers every request of the page; the suggestion requests are recorded too. */
 function stubFetch(): void {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: string | URL) => {
+    vi.fn(async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
       asked.push(url);
+      try {
+        bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, string>);
+      } catch {
+        bodies.push({});
+      }
       let body: unknown = {};
       if (url.includes("/api/client/config")) body = config;
       else if (url.includes("/api/search/suggest")) body = { terms: [], typed: 0, tookMs: 9 };
@@ -82,8 +89,16 @@ function suggestCalls(): string[] {
   return asked.filter((url) => url.includes("/api/search/suggest"));
 }
 
+/** The bodies of the suggestion requests, in the order they were sent. */
+function suggestBodies(): Array<Record<string, string>> {
+  return asked
+    .map((url, index) => (url.includes("/api/search/suggest") ? bodies[index] ?? {} : undefined))
+    .filter((body): body is Record<string, string> => body !== undefined);
+}
+
 beforeEach(async () => {
   asked = [];
+  bodies = [];
   stubFetch();
   vi.useFakeTimers();
   host = document.createElement("div");
@@ -92,6 +107,7 @@ beforeEach(async () => {
   // Wait for configuration and the role request; after that only typing counts.
   await tick(120);
   asked = [];
+  bodies = [];
 });
 
 afterEach(() => {
@@ -108,7 +124,8 @@ describe("Suggestion request while typing", () => {
     await tick(200);
     const calls = suggestCalls();
     expect(calls.length, "one request, not one per character").toBe(1);
-    expect(calls[0], "the request carries the whole word typed last").toContain("q=invoice");
+    expect(calls[0], "the address carries no term").not.toContain("invoice");
+    expect(suggestBodies()[0]?.q, "the body carries the whole word typed last").toBe("invoice");
   });
 
   it("does not ask below three characters", async () => {

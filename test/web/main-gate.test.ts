@@ -21,6 +21,7 @@ import {
   type SessionVerdict,
   type StartInput,
 } from "../../web/app/gate.ts";
+import { addressSearch, parseState } from "../../web/app/state.ts";
 
 const tokens = { userId: "u1", token: "t1" };
 const search = "?q=invoice&rooms=r1,r2&authors=mira&has=file&threads=only&sort=relevance&view=admin&embed=home";
@@ -35,42 +36,33 @@ const never = async (): Promise<SessionVerdict> => {
 };
 
 describe("homeUrl", () => {
-  it("carries all filters of its own address and leaves out the display mode", () => {
-    expect(homeUrl(search)).toBe(
-      "/home?q=invoice&rooms=r1%2Cr2&authors=mira&has=file&threads=only&sort=relevance&view=admin",
-    );
-  });
-
-  it("names only the home page without state", () => {
-    expect(homeUrl("")).toBe("/home");
-    expect(homeUrl("?embed=overlay")).toBe("/home");
-  });
-
-  it("keeps an explicit sort choice even when it matches the default", () => {
-    // The instance's default (filters.defaultSort) is unknown at start; a choice
-    // that stands in the address may not disappear as the default.
-    expect(homeUrl("?q=x&sort=newest")).toBe("/home?q=x&sort=newest");
-    expect(homeUrl("?q=x&sort=oldest")).toBe("/home?q=x&sort=oldest");
-    expect(homeUrl("?q=x")).toBe("/home?q=x");
+  it("names the home page without any search state", () => {
+    // 2.0.0: the state crosses the redirect in the tab, not in the address — a
+    // term there would be written into the access log of that request.
+    expect(homeUrl()).toBe("/home");
   });
 });
 
 describe("startOutcome", () => {
   it("redirects to the home page without a login, without checking", async () => {
+    const carried = addressSearch(parseState(search));
     expect(await startOutcome(input({ framed: false, embed: "", tokens: {} }), never)).toEqual({
       kind: "redirect",
-      url: homeUrl(search),
+      url: "/home",
+      search: carried,
     });
     expect(await startOutcome(input({ framed: false, embed: "", tokens: { userId: "u1" } }), never)).toEqual({
       kind: "redirect",
-      url: homeUrl(search),
+      url: "/home",
+      search: carried,
     });
   });
 
   it("redirects on an invalid login", async () => {
     expect(await startOutcome(input({ framed: false, embed: "" }), verdict("denied"))).toEqual({
       kind: "redirect",
-      url: homeUrl(search),
+      url: "/home",
+      search: addressSearch(parseState(search)),
     });
   });
 
@@ -78,7 +70,8 @@ describe("startOutcome", () => {
     for (const embed of ["home", "overlay"]) {
       expect(await startOutcome(input({ embed, framed: false }), never)).toEqual({
         kind: "redirect",
-        url: homeUrl(search),
+        url: "/home",
+        search: addressSearch(parseState(search)),
       });
     }
   });
