@@ -97,6 +97,8 @@ function show(initial: UIState, changes: Partial<UIState>[] = []): HTMLElement {
         },
         onReset: () => undefined,
         facetRoomNames: new Map(),
+        facetRoomCounts: new Map(),
+        facetAuthorCounts: new Map(),
         authorLabels: new Map(),
       }),
       host as HTMLElement,
@@ -150,7 +152,7 @@ describe('Time-range chip: default "Heute" (K-042)', () => {
 
   it('when "Heute" is set, the chip names the day and highlights the preset', async () => {
     const container = show({ ...baseState(), after: "2026-12-03", before: "" });
-    const chip = container.querySelector('[data-filter="time"] .rcs-chip--on');
+    const chip = container.querySelector('[data-chips="time"] .rcs-chip--on');
     expect(chip?.textContent).toContain("Heute");
 
     await openTimeField(container);

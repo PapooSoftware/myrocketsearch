@@ -433,15 +433,31 @@
 
 /* --------------------------------------------------------------- Input row */
 
+/* The composer of Rocket.Chat (draft, point 5): the input on top, a grey bar
+   below with sign, model badge, hint and send. */
 .rcs-agcompose {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  display: block;
   margin: 8px;
-  padding: 8px 8px 8px 12px;
   border: 1px solid var(--rcs-border-strong);
-  border-radius: var(--rcs-radius-lg);
+  border-radius: var(--rcs-radius-control);
   background: var(--rcs-panel);
+  overflow: hidden;
+}
+
+.rcs-agline {
+  padding: 10px 16px;
+}
+
+.rcs-agbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 8px 0 12px;
+  background: var(--rcs-panel-2);
+  border-top: 1px solid var(--rcs-line);
+  color: var(--rcs-muted);
+  font-size: 12px;
 }
 
 .rcs-agcompose:focus-within {
@@ -456,27 +472,28 @@
 .rcs-aglead {
   display: grid;
   place-items: center;
-  width: 22px;
+  width: 16px;
   flex: none;
-  align-self: center;
-  color: var(--rcs-accent);
+  color: var(--rcs-muted);
 }
 
 .rcs-aglead svg {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 
 .rcs-aginput {
-  flex: 1;
+  display: block;
+  width: 100%;
   min-width: 0;
   max-height: 120px;
-  padding: 3px 0;
+  padding: 0;
   border: 0;
   background: none;
   color: var(--rcs-fg);
   font: inherit;
-  font-size: 13.5px;
+  font-size: 14px;
+  line-height: 20px;
   outline: none;
   resize: none;
 }
@@ -488,21 +505,21 @@
 .rcs-agmodel {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 26px;
+  gap: 4px;
+  height: 20px;
   flex: none;
-  align-self: center;
-  padding: 0 8px;
-  border: 1px solid var(--rcs-border);
-  border-radius: 999px;
-  background: var(--rcs-panel-2);
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--rcs-radius-control);
+  background: var(--rcs-neutral);
   color: var(--rcs-fg);
   font-size: 12px;
+  font-weight: 500;
 }
 
 .rcs-agdot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: #148660;
 }
@@ -521,16 +538,17 @@
   width: 32px;
   height: 32px;
   flex: none;
+  margin-inline-start: auto;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--rcs-radius-control);
   background: var(--rcs-accent);
   color: var(--rcs-accent-fg);
   cursor: pointer;
 }
 
 .rcs-agsend svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
 }
 
 .rcs-agsend[disabled] {
@@ -543,11 +561,17 @@
   color: var(--rcs-panel);
 }
 
+/* The hint sits in the bar (draft, point 5); it shortens with an ellipsis
+   instead of pressing the badge or the send button. */
 .rcs-agfoot {
   margin: 0;
-  padding: 0 14px 10px;
-  color: var(--rcs-hint);
-  font-size: 11px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--rcs-muted);
+  font-size: 12px;
 }
 
 /* streamdown brings Tailwind classes with it; there is no Tailwind here. The

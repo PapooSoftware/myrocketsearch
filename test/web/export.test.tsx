@@ -16,8 +16,8 @@
 import { h, render } from "preact";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import german from "../../web/i18n/de.json";
-import { HitList, type HitListProps } from "../../web/app/hits.tsx";
-import { ApiError, createApi } from "../../web/app/api.ts";
+import { ExportBar } from "../../web/app/hits.tsx";
+import { ApiError, createApi, type ExportFormat } from "../../web/app/api.ts";
 import { saveFile } from "../../web/app/download.ts";
 import { createTranslator } from "../../web/app/i18n.ts";
 import type { SearchHit, SearchResponse } from "../../web/app/api.ts";
@@ -55,25 +55,19 @@ async function flush(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 260));
 }
 
-function props(overrides: Partial<HitListProps> = {}): HitListProps {
+function props(overrides: Partial<{ listKey: string; onExport: (format: ExportFormat) => Promise<void> }> = {}) {
   return {
-    t,
-    language: "de",
-    result: result(),
-    context: undefined,
-    onContext: () => undefined,
-    onLoadMore: () => undefined,
-    loadingMore: false,
     listKey: "search-1",
     onExport: () => Promise.resolve(),
     ...overrides,
   };
 }
 
-function show(overrides: Partial<HitListProps> = {}): HTMLElement {
+function show(overrides: Partial<{ listKey: string; onExport: (format: ExportFormat) => Promise<void> }> = {}): HTMLElement {
   host = document.createElement("div");
   document.body.appendChild(host);
-  render(h(HitList, props(overrides)), host);
+  const { listKey, onExport } = props(overrides);
+  render(h(ExportBar, { t, listKey, onExport }), host);
   return host;
 }
 
@@ -114,19 +108,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Export button in the hit list", () => {
-  it("does not stand there without hits", async () => {
-    const element = show({ result: result({ total: 0, hits: [] }) });
-    await flush();
-    expect(element.querySelector(".rcs-export")).toBeNull();
-  });
-
-  it("stands with hits in the footer, below the list", async () => {
+describe("Export-Leiste der Zusammenfassung", () => {
+  // Ob die Leiste ohne Treffer fehlt, prueft die Seite selbst; die Zusage
+  // steht seit 2.1.0 in test/web/app-summary.test.tsx.
+  it("steht mit Formatwahl und Knopf", async () => {
     const element = show();
     await flush();
     const bar = element.querySelector(".rcs-export");
-    expect(bar, "the footer with the export is missing").not.toBeNull();
-    expect(element.querySelector(".rcs-results")?.nextElementSibling).toBe(bar);
+    expect(bar, "the export bar is missing").not.toBeNull();
     expect(bar?.querySelector("button")?.textContent).toContain("Exportieren");
     expect(bar?.querySelectorAll("select option")).toHaveLength(3);
   });
@@ -193,7 +182,7 @@ describe("Export button in the hit list", () => {
     await flush();
     expect(element.querySelector(".rcs-export .rcs-notice--error")).not.toBeNull();
 
-    render(h(HitList, props({ listKey: "search-2" })), element);
+    render(h(ExportBar, { t, ...props({ listKey: "search-2" }) }), element);
     await flush();
     expect(element.querySelector(".rcs-export .rcs-notice--error")).toBeNull();
   });

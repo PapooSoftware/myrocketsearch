@@ -20,6 +20,9 @@ export default defineConfig({
     // through `npm run test:native`, not under vitest.
     exclude: ["**/node_modules/**", "test/repo-invariants.test.mjs", "test/testsystem-invariants.test.mjs"],
     testTimeout: 20_000,
+    // The global end of a test file lets queued preact flushes finish inside the
+    // environment; see test/setup.ts.
+    setupFiles: ["test/web/setup-preact.ts", "test/setup.ts"],
     // Analyzer tests talk to the local OpenSearch container; without a running
     // environment they skip themselves instead of blocking the run.
     hookTimeout: 30_000,
