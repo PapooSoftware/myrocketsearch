@@ -106,7 +106,7 @@ a {
 }
 
 :focus-visible {
-  outline: 2px solid var(--rcs-accent);
+  outline: 2px solid var(--rcs-muted);
   outline-offset: 2px;
   border-radius: 4px;
 }
@@ -300,11 +300,10 @@ kbd {
   border-color: var(--rcs-muted);
 }
 
-/* The focus of a Fuselage input: highlight border plus a 2 px ring in the
-   soft step (draft, point 2). */
+/* The focus of the search field: the neutral strong border, no blue frame and
+   no ring (Carsten, 11.12.2026). */
 .rcs-qbox:focus-within {
-  border-color: var(--rcs-accent);
-  box-shadow: 0 0 0 2px var(--rcs-soft);
+  border-color: var(--rcs-muted);
 }
 
 .rcs-qicon {
@@ -338,8 +337,14 @@ kbd {
    focus (.rcs-qbox:focus-within). For fields without a box of their own (date
    fields, admin) the ring has to come back. */
 .rcs-input:focus-visible {
-  outline: 2px solid var(--rcs-accent);
+  outline: 2px solid var(--rcs-muted);
   outline-offset: 2px;
+}
+
+/* Specificity (0,3,0) beats the rule above: inside the box the field draws no
+   second frame. */
+.rcs-qbox .rcs-input:focus-visible {
+  outline: none;
 }
 
 .rcs-qclear {
@@ -698,8 +703,7 @@ kbd {
 
 .rcs-chip--open,
 .rcs-select.rcs-chip--open {
-  border-color: var(--rcs-accent);
-  box-shadow: 0 0 0 2px var(--rcs-soft);
+  border-color: var(--rcs-muted);
 }
 
 /* Number of chosen values in the box. */
@@ -888,8 +892,7 @@ kbd {
 }
 
 .rcs-fpop-in:focus-within {
-  border-color: var(--rcs-accent);
-  box-shadow: 0 0 0 2px var(--rcs-soft);
+  border-color: var(--rcs-muted);
 }
 
 .rcs-fpop-input {
@@ -1173,7 +1176,7 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 }
 
 .rcs-hit:focus-visible {
-  outline: 2px solid var(--rcs-accent);
+  outline: 2px solid var(--rcs-muted);
   outline-offset: -2px;
 }
 
@@ -3033,7 +3036,7 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 }
 
 .rcs-roomhit:focus-visible {
-  outline: 2px solid var(--rcs-accent);
+  outline: 2px solid var(--rcs-muted);
   outline-offset: 1px;
 }
 
