@@ -100,6 +100,9 @@ export function AgentMarkdown({ text, citations, links, running, onCite, onPrevi
   latest.current = onCite;
   const latestPreview = useRef(onPreview);
   latestPreview.current = onPreview;
+  /** Which source stands open right now; the capture listener reads it. */
+  const openNow = useRef<number | undefined>(previewN);
+  openNow.current = previewN;
 
   const known = useMemo(() => new Set(citations.keys()), [citations]);
   const source = useMemo(() => linkCitations(text, known), [text, known]);
@@ -134,13 +137,29 @@ export function AgentMarkdown({ text, citations, links, running, onCite, onPrevi
       event.stopPropagation();
       latest.current(Number(n));
     };
+    // Escape closes the source at the answer that owns it, not only through the
+    // window listener of the panel: the number keeps the focus, and the close
+    // must not depend on listener order or on a state flush in between
+    // (measured: the same commit failed in the full run and passed alone).
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      // Only while a source stands open: otherwise Escape has to keep its way to
+      // the page (closing filters, suggestions and finally the overlay).
+      if (openNow.current === undefined) return;
+      if (citeOf(event.target) === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      latestPreview.current?.(undefined);
+    };
     element.addEventListener("click", onClick, true);
+    element.addEventListener("keydown", onKey, true);
     element.addEventListener("pointerover", show, true);
     element.addEventListener("pointerout", hide, true);
     element.addEventListener("focusin", show, true);
     element.addEventListener("focusout", hide, true);
     return () => {
       element.removeEventListener("click", onClick, true);
+      element.removeEventListener("keydown", onKey, true);
       element.removeEventListener("pointerover", show, true);
       element.removeEventListener("pointerout", hide, true);
       element.removeEventListener("focusin", show, true);

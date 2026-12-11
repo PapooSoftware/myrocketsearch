@@ -66,8 +66,6 @@ export interface AgentViewProps {
   /** The current hit list: its excerpt serves as the text beginning of the source. */
   result: SearchResponse | undefined;
   language: string;
-  /** Every increase opens the view and sets the focus into the input field. */
-  openSignal?: number;
   /** Counts close requests from outside (click on the magnifier icon, card K-020). */
   closeSignal?: number;
   /** A saved history that is to appear as a finished turn (K-024). */
@@ -507,14 +505,6 @@ export function AgentView(props: AgentViewProps) {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, [height === undefined]);
-
-  // The button in the header of the page opens the view and puts the focus into the field.
-  const openSignal = props.openSignal ?? 0;
-  useEffect(() => {
-    if (openSignal === 0) return;
-    setOpen(true);
-    inputRef.current?.focus();
-  }, [openSignal]);
 
   // A click on the magnifier icon in the header brings the hit list to the front.
   const closeSignal = props.closeSignal ?? 0;
@@ -1089,65 +1079,71 @@ export function AgentView(props: AgentViewProps) {
           send(draft);
         }}
       >
-        <span class="rcs-aglead" aria-hidden="true">
-          <Icon name="spark" />
-        </span>
-        <label class="rcs-visually-hidden" for="rcs-agent-q">
-          {t("agent.questionLabel")}
-        </label>
-        <textarea
-          id="rcs-agent-q"
-          ref={inputRef}
-          class="rcs-aginput"
-          rows={1}
-          value={draft}
-          placeholder={placeholderLabel(t, scope.count)}
-          onFocus={() => setOpen(true)}
-          onInput={(event) => {
-            setDraft((event.currentTarget as HTMLTextAreaElement).value);
-            setOpen(true);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              send(draft);
-            }
-            if (event.key === "Escape") {
-              event.stopPropagation();
-              collapsedByUser.current = true;
-              setOpen(false);
-              stop();
-            }
-          }}
-        />
-        <span class={`rcs-agmodel${external ? " rcs-agmodel--ext" : ""}`} title={t("agent.providerTitle")}>
-          <span class="rcs-agdot" aria-hidden="true" />
-          {provider}
-          <span class="rcs-agwhere">· {external ? t("agent.providerExternal") : t("agent.providerLocal")}</span>
-        </span>
-        {running ? (
-          <button
-            type="button"
-            class="rcs-agsend rcs-agsend--stop"
-            onClick={stop}
-            aria-label={t("agent.stop")}
-            title={t("agent.stop")}
-          >
-            <Icon name="stop" />
-          </button>
-        ) : (
-          <button
-            type="submit"
-            class="rcs-agsend"
-            disabled={draft.trim().length === 0}
-            aria-label={t("agent.ask")}
-            title={t("agent.ask")}
-          >
-            <Icon name="send" />
-          </button>
-        )}
+        <div class="rcs-agline">
+          <label class="rcs-visually-hidden" for="rcs-agent-q">
+            {t("agent.questionLabel")}
+          </label>
+          <textarea
+            id="rcs-agent-q"
+            ref={inputRef}
+            class="rcs-aginput"
+            rows={1}
+            value={draft}
+            placeholder={placeholderLabel(t, scope.count)}
+            onFocus={() => setOpen(true)}
+            onInput={(event) => {
+              setDraft((event.currentTarget as HTMLTextAreaElement).value);
+              setOpen(true);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                send(draft);
+              }
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                collapsedByUser.current = true;
+                setOpen(false);
+                stop();
+              }
+            }}
+          />
+        </div>
+        {/* The grey bar below the input, as Rocket.Chat's message composer has
+            it (draft, point 5): sign, model badge, hint, send. */}
+        <div class="rcs-agbar">
+          <span class="rcs-aglead" aria-hidden="true">
+            <Icon name="spark" />
+          </span>
+          <span class={`rcs-agmodel${external ? " rcs-agmodel--ext" : ""}`} title={t("agent.providerTitle")}>
+            <span class="rcs-agdot" aria-hidden="true" />
+            {provider}
+            <span class="rcs-agwhere">· {external ? t("agent.providerExternal") : t("agent.providerLocal")}</span>
+          </span>
+          <span class="rcs-agfoot">{t("agent.footNote")}</span>
+          {running ? (
+            <button
+              type="button"
+              class="rcs-agsend rcs-agsend--stop"
+              onClick={stop}
+              aria-label={t("agent.stop")}
+              title={t("agent.stop")}
+            >
+              <Icon name="stop" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              class="rcs-agsend"
+              disabled={draft.trim().length === 0}
+              aria-label={t("agent.ask")}
+              title={t("agent.ask")}
+            >
+              <Icon name="send" />
+            </button>
+          )}
+        </div>
       </form>
-      <p class="rcs-agfoot">{t("agent.footNote")}</p>
       {open && turns.length > 0 ? (
         <div
           class={`rcs-aggrip${gripping ? " rcs-aggrip--active" : ""}`}

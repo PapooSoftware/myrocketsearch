@@ -370,7 +370,7 @@ export const SETTINGS: readonly SettingSpec[] = [
     key: "filters.order",
     env: "RCSEARCH_FILTER_ORDER",
     kind: "list",
-    fallback: "rooms,authors,time,attachments,threads,sort",
+    fallback: "rooms,authors,time,attachments,threads",
   },
   {
     key: "search.typoTolerance",

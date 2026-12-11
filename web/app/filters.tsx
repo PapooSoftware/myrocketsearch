@@ -10,6 +10,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { JSX } from "preact";
 import type { Api, ClientConfig, RoomInfo, UserSuggestion } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import type { Translator } from "./i18n.ts";
@@ -115,6 +116,10 @@ export interface FilterChipsProps {
   onChange: (patch: Patch) => void;
   onReset: () => void;
   facetRoomNames: Map<string, string>;
+  /** Hit counts of the current result, per room id (draft, point 3). */
+  facetRoomCounts: Map<string, number>;
+  /** The same for the people of the hit facet, per username. */
+  facetAuthorCounts: Map<string, number>;
   authorLabels: Map<string, string>;
 }
 
@@ -232,6 +237,8 @@ export function FilterChips({
   onChange,
   onReset,
   facetRoomNames,
+  facetRoomCounts,
+  facetAuthorCounts,
   authorLabels,
 }: FilterChipsProps) {
   const [open, setOpen] = useState<OpenChip>(null);
@@ -502,7 +509,10 @@ export function FilterChips({
   const typedRooms = roomResult.query === roomQuery ? roomResult.rooms : [];
   const useLocalRooms = localRooms.length > 0 && !(roomAsked === roomNeedle && typedRooms.length > 0);
   const shownRooms = useLocalRooms ? localRooms : typedRooms;
-  const roomMatches = roomDismissed ? [] : shownRooms.filter((room) => !state.rooms.includes(room.id));
+  // A chosen room stays in the list, with a checked box (draft, point 3): hiding
+  // it would leave the checkbox without a state to show. A click on a checked
+  // row takes the room out again — the same the cross of its chip does.
+  const roomMatches = roomDismissed ? [] : shownRooms;
   const roomListOpen = roomMatches.length > 0;
   // Local hits present, but the service has not been asked for this input
   // yet: the way to entries beyond the loaded pages (requirement 3).
@@ -530,9 +540,7 @@ export function FilterChips({
     return mergeAuthors(members, facetCandidates, authorNeedle);
   }, [authorSuggest, localAuthors, facetCandidates, authorNeedle, authorAsked]);
 
-  const authorMatches = authorDismissed
-    ? []
-    : authorCandidates.filter((entry) => !state.authors.includes(entry.username));
+  const authorMatches = authorDismissed ? [] : authorCandidates;
   // As with the rooms: local hits present, the service for this input
   // but not asked yet (requirement 3).
   const authorCanAsk =
@@ -650,8 +658,12 @@ export function FilterChips({
     };
   }, [open]);
 
-  const chooseRoom = (room: RoomInfo): void => {
-    if (!state.rooms.includes(room.id)) onChange({ rooms: [...state.rooms, room.id] });
+  const toggleRoom = (room: RoomInfo): void => {
+    onChange({
+      rooms: state.rooms.includes(room.id)
+        ? state.rooms.filter((entry) => entry !== room.id)
+        : [...state.rooms, room.id],
+    });
     setRoomQuery("");
     setRoomActive(-1);
     // After a choice the list stays closed until the input opens it
@@ -660,15 +672,22 @@ export function FilterChips({
     setRoomDismissed(true);
   };
 
-  const chooseAuthor = (choice: UserSuggestion): void => {
-    if (choice.username && !state.authors.includes(choice.username)) {
-      // Chosen from the list: the username into the address, the name to the
-      // chip; a free entry of the same value loses its marker.
-      onChange({
-        authors: [...state.authors, choice.username],
-        authorsFree: state.authorsFree.filter((value) => value !== choice.username),
-      });
-      setPickedLabels((previous) => new Map(previous).set(choice.username, choice.name));
+  const toggleAuthor = (choice: UserSuggestion): void => {
+    if (choice.username) {
+      if (state.authors.includes(choice.username)) {
+        onChange({
+          authors: state.authors.filter((entry) => entry !== choice.username),
+          authorsFree: state.authorsFree.filter((entry) => entry !== choice.username),
+        });
+      } else {
+        // Chosen from the list: the username into the address, the name to the
+        // chip; a free entry of the same value loses its marker.
+        onChange({
+          authors: [...state.authors, choice.username],
+          authorsFree: state.authorsFree.filter((value) => value !== choice.username),
+        });
+        setPickedLabels((previous) => new Map(previous).set(choice.username, choice.name));
+      }
     }
     setAuthorQuery("");
     markAuthor(-1);
@@ -729,34 +748,21 @@ export function FilterChips({
         rowRef.current = element;
       }}
     >
+      {/* Fuselage select boxes (draft, point 3): one box per filter, 40 px high
+          with a 4 px radius; the chosen values stand as chips below. */}
       <div class="rcs-chiprow">
         {config.filters.rooms ? (
           <div class="rcs-field" data-filter="rooms" style={{ order: rank("rooms") }}>
-            {state.rooms.map((id) => (
-              <span class="rcs-chip rcs-chip--on" key={id}>
-                <Icon name="hash" />
-                <span class="rcs-chip-label">
-                  <span class="rcs-chip-key">{t("filters.rooms")}</span> {names.get(id) ?? id}
-                </span>
-                <button
-                  type="button"
-                  class="rcs-chip-x"
-                  aria-label={`${t("filters.remove")}: ${names.get(id) ?? id}`}
-                  onClick={() => removeRoom(id)}
-                >
-                  <Icon name="x" />
-                </button>
-              </span>
-            ))}
             <button
               type="button"
-              class={`rcs-chip${open === "rooms" ? " rcs-chip--open" : ""}`}
+              class={`rcs-chip rcs-select${open === "rooms" ? " rcs-chip--open" : ""}`}
               aria-haspopup="dialog"
               aria-expanded={open === "rooms" ? "true" : "false"}
               onClick={() => toggle("rooms")}
             >
               <Icon name="hash" />
               {t("filters.rooms")}
+              {state.rooms.length > 0 ? <span class="rcs-count">{state.rooms.length}</span> : null}
               <Icon name="caret" class="rcs-chip-caret" />
             </button>
             <div class="rcs-fpop" role="dialog" aria-label={t("filters.rooms")} hidden={open !== "rooms"}>
@@ -768,6 +774,7 @@ export function FilterChips({
                   <input
                     id="rcs-room-filter"
                     ref={roomRef}
+                    class="rcs-fpop-input"
                     type="search"
                     value={roomQuery}
                     placeholder={t("filters.addRoom")}
@@ -792,7 +799,19 @@ export function FilterChips({
                         event.preventDefault();
                         return;
                       }
-                      comboKeyDown(event, roomMatches, roomActive, setRoomActive, chooseRoom, () =>
+                      // An unmarked Enter takes the first unchosen row: row 0 can
+                      // be one already chosen (its box is checked), and taking that
+                      // one out was never asked for. A marked row toggles.
+                      if (event.key === "Enter" && roomActive < 0) {
+                        const firstUnchosen = roomMatches.find((room) => !state.rooms.includes(room.id));
+                        if (firstUnchosen !== undefined) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          toggleRoom(firstUnchosen);
+                          return;
+                        }
+                      }
+                      comboKeyDown(event, roomMatches, roomActive, setRoomActive, toggleRoom, () =>
                         setRoomDismissed(true),
                       );
                     }}
@@ -803,22 +822,44 @@ export function FilterChips({
                     class="rcs-suggestions"
                     id="rcs-room-options"
                     role="listbox"
+                    aria-multiselectable="true"
                     aria-label={t("filters.rooms")}
                     onScroll={roomScroll}
                   >
-                    {roomMatches.map((room, index) => (
-                      <li
-                        key={room.id}
-                        id={`rcs-room-option-${index}`}
-                        role="option"
-                        aria-selected={index === roomActive}
-                        class="rcs-suggestion"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => chooseRoom(room)}
-                      >
-                        <span>{room.name}</span> <span class="rcs-badge">{t(`roomType.${room.type}`)}</span>
-                      </li>
-                    ))}
+                    {roomMatches.map((room, index) => {
+                      const chosen = state.rooms.includes(room.id);
+                      const hits = facetRoomCounts.get(room.id);
+                      return (
+                        <li
+                          key={room.id}
+                          id={`rcs-room-option-${index}`}
+                          role="option"
+                          // The choice is the selection of a multi-select listbox; the
+                          // keyboard mark is the input's `aria-activedescendant` and
+                          // `data-active` (draft, point 3: checked = chosen).
+                          aria-selected={chosen ? "true" : "false"}
+                          data-active={index === roomActive ? "true" : undefined}
+                          class="rcs-suggestion"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => toggleRoom(room)}
+                        >
+                          <i class={`rcs-tick${chosen ? " rcs-tick--on" : ""}`} aria-hidden="true" />
+                          <span class="rcs-suggestion-name">{room.name}</span>
+                          <span class="rcs-badge">{t(`roomType.${room.type}`)}</span>
+                          {hits === undefined ? null : (
+                            // The number of the current hit picture; without one the
+                            // row stays bare — no invented 0, no older number.
+                            <span
+                              class="rcs-suggestion-hits"
+                              title={t("results.count", { total: hits })}
+                              aria-label={t("results.count", { total: hits })}
+                            >
+                              {hits}
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 ) : (
                   <p class="rcs-fpop-hint">{t("filters.addRoom")}</p>
@@ -851,36 +892,16 @@ export function FilterChips({
 
         {config.filters.authors ? (
           <div class="rcs-field" data-filter="authors" style={{ order: rank("authors") }}>
-            {state.authors.map((value) => {
-              const free = state.authorsFree.includes(value);
-              const label = authorNames.get(value) ?? value;
-              return (
-                <span class="rcs-chip rcs-chip--on" key={value} data-free={free ? "true" : undefined}>
-                  <Icon name="user" />
-                  <span class="rcs-chip-label">
-                    <span class="rcs-chip-key">{t("filters.authors")}</span> {label}
-                    {free ? <span class="rcs-chip-tag" title={t("filters.freeHint")}>{t("filters.freeBadge")}</span> : null}
-                  </span>
-                  <button
-                    type="button"
-                    class="rcs-chip-x"
-                    aria-label={`${t("filters.remove")}: ${label}${free ? ` (${t("filters.freeBadge")})` : ""}`}
-                    onClick={() => removeAuthor(value)}
-                  >
-                    <Icon name="x" />
-                  </button>
-                </span>
-              );
-            })}
             <button
               type="button"
-              class={`rcs-chip${open === "authors" ? " rcs-chip--open" : ""}`}
+              class={`rcs-chip rcs-select${open === "authors" ? " rcs-chip--open" : ""}`}
               aria-haspopup="dialog"
               aria-expanded={open === "authors" ? "true" : "false"}
               onClick={() => toggle("authors")}
             >
               <Icon name="user" />
               {t("filters.authors")}
+              {state.authors.length > 0 ? <span class="rcs-count">{state.authors.length}</span> : null}
               <Icon name="caret" class="rcs-chip-caret" />
             </button>
             <div class="rcs-fpop" role="dialog" aria-label={t("filters.authors")} hidden={open !== "authors"}>
@@ -892,6 +913,7 @@ export function FilterChips({
                   <input
                     id="rcs-author-filter"
                     ref={authorRef}
+                    class="rcs-fpop-input"
                     type="search"
                     // The same limit as src/search/routes.ts; what the search
                     // rejects, the chip should not accept in the first place.
@@ -932,7 +954,7 @@ export function FilterChips({
                       if (event.key === "Enter") {
                         event.preventDefault();
                         const marked = authorActive >= 0 ? authorMatches[authorActive] : undefined;
-                        if (marked !== undefined) chooseAuthor(marked);
+                        if (marked !== undefined) toggleAuthor(marked);
                         else submitFreeAuthor();
                         return;
                       }
@@ -941,7 +963,7 @@ export function FilterChips({
                         event.preventDefault();
                         return;
                       }
-                      comboKeyDown(event, authorMatches, authorActive, markAuthor, chooseAuthor, () =>
+                      comboKeyDown(event, authorMatches, authorActive, markAuthor, toggleAuthor, () =>
                         setAuthorDismissed(true),
                       );
                     }}
@@ -952,34 +974,50 @@ export function FilterChips({
                     class="rcs-suggestions"
                     id="rcs-author-options"
                     role="listbox"
+                    aria-multiselectable="true"
                     aria-label={t("filters.authors")}
                     onScroll={authorScroll}
                   >
-                    {authorMatches.map((choice, index) => (
-                      <li
-                        key={choice.username}
-                        id={`rcs-author-option-${index}`}
-                        role="option"
-                        aria-selected={index === authorActive}
-                        class="rcs-suggestion"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => chooseAuthor(choice)}
-                      >
-                        <Icon name="user" />
-                        <span class="rcs-suggestion-label">{choice.name}</span>
-                        {choice.sharedRooms > 0 ? (
-                          // Without a shared room (author from the hits, K-045)
-                          // no number stands there — a 0 would be no information.
-                          <span
-                            class="rcs-suggestion-count"
-                            title={sharedRoomsLabel(choice.sharedRooms)}
-                            aria-label={sharedRoomsLabel(choice.sharedRooms)}
-                          >
-                            {choice.sharedRooms}
-                          </span>
-                        ) : null}
-                      </li>
-                    ))}
+                    {authorMatches.map((choice, index) => {
+                      const chosen = state.authors.includes(choice.username);
+                      const hits = facetAuthorCounts.get(choice.username);
+                      return (
+                        <li
+                          key={choice.username}
+                          id={`rcs-author-option-${index}`}
+                          role="option"
+                          aria-selected={chosen ? "true" : "false"}
+                          data-active={index === authorActive ? "true" : undefined}
+                          class="rcs-suggestion"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => toggleAuthor(choice)}
+                        >
+                          <i class={`rcs-tick${chosen ? " rcs-tick--on" : ""}`} aria-hidden="true" />
+                          <Icon name="user" />
+                          <span class="rcs-suggestion-label">{choice.name}</span>
+                          {choice.sharedRooms > 0 ? (
+                            // Without a shared room (author from the hits, K-045)
+                            // no number stands there — a 0 would be no information.
+                            <span
+                              class="rcs-suggestion-count"
+                              title={sharedRoomsLabel(choice.sharedRooms)}
+                              aria-label={sharedRoomsLabel(choice.sharedRooms)}
+                            >
+                              {choice.sharedRooms}
+                            </span>
+                          ) : null}
+                          {hits === undefined ? null : (
+                            <span
+                              class="rcs-suggestion-hits"
+                              title={t("results.count", { total: hits })}
+                              aria-label={t("results.count", { total: hits })}
+                            >
+                              {hits}
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 ) : authorDismissed || authorQuery.trim() === "" ? null : authorNeedle.includes(",") ? (
                   <p class="rcs-fpop-hint">{t("filters.freeCommaHint")}</p>
@@ -1012,25 +1050,9 @@ export function FilterChips({
 
         {config.filters.time ? (
           <div class="rcs-field" data-filter="time" style={{ order: rank("time") }}>
-            {state.after || state.before ? (
-              <span class="rcs-chip rcs-chip--on">
-                <Icon name="calendar" />
-                <span class="rcs-chip-label">
-                  <span class="rcs-chip-key">{t("filters.time")}</span> {period}
-                </span>
-                <button
-                  type="button"
-                  class="rcs-chip-x"
-                  aria-label={`${t("filters.remove")}: ${period}`}
-                  onClick={() => onChange({ after: "", before: "" })}
-                >
-                  <Icon name="x" />
-                </button>
-              </span>
-            ) : null}
             <button
               type="button"
-              class={`rcs-chip${open === "time" ? " rcs-chip--open" : ""}`}
+              class={`rcs-chip rcs-select${open === "time" ? " rcs-chip--open" : ""}`}
               aria-haspopup="dialog"
               aria-expanded={open === "time" ? "true" : "false"}
               onClick={() => toggle("time")}
@@ -1091,7 +1113,7 @@ export function FilterChips({
 
         {config.filters.attachments ? (
           <div class="rcs-field" data-filter="attachments" style={{ order: rank("attachments") }}>
-            <label class={`rcs-chip rcs-chip--label${state.hasFile ? " rcs-chip--on" : ""}`}>
+            <label class={`rcs-chip rcs-chip--label rcs-check${state.hasFile ? " rcs-chip--on" : ""}`}>
               <input
                 id="rcs-has"
                 type="checkbox"
@@ -1108,7 +1130,7 @@ export function FilterChips({
           <div class="rcs-field" data-filter="threads" style={{ order: rank("threads") }}>
             <button
               type="button"
-              class={`rcs-chip${state.threads !== "include" ? " rcs-chip--on" : ""}${
+              class={`rcs-chip rcs-select${state.threads !== "include" ? " rcs-chip--on" : ""}${
                 open === "threads" ? " rcs-chip--open" : ""
               }`}
               aria-haspopup="dialog"
@@ -1116,11 +1138,14 @@ export function FilterChips({
               onClick={() => toggle("threads")}
             >
               <Icon name="thread" />
-              {state.threads === "include"
-                ? t("filters.threads")
-                : state.threads === "only"
-                  ? t("filters.threadsOnly")
-                  : t("filters.threadsExclude")}
+              <span class="rcs-chip-key">{t("filters.threads")}:</span>
+              <span class="rcs-select-val">
+                {state.threads === "include"
+                  ? t("filters.threadsInclude")
+                  : state.threads === "only"
+                    ? t("filters.threadsOnly")
+                    : t("filters.threadsExclude")}
+              </span>
               <Icon name="caret" class="rcs-chip-caret" />
             </button>
             <div class="rcs-fpop" role="dialog" aria-label={t("filters.threads")} hidden={open !== "threads"}>
@@ -1150,36 +1175,185 @@ export function FilterChips({
             </div>
           </div>
         ) : null}
-
-        {anyFilter ? (
-          <button type="button" class="rcs-reset" style={{ order: 99 }} onClick={onReset}>
-            {t("filters.clear")}
-          </button>
-        ) : null}
       </div>
 
-      {config.filters.sort ? (
-        <div class="rcs-sort">
-          <div class="rcs-seg" role="group" aria-label={t("filters.sort")}>
-            {(["newest", "relevance", "oldest"] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                id={`rcs-sort-${mode}`}
-                data-sort={mode}
-                aria-pressed={state.sort === mode ? "true" : "false"}
-                onClick={() => onChange({ sort: mode })}
-              >
-                {mode === "newest"
-                  ? t("filters.sortNewest")
-                  : mode === "relevance"
-                    ? t("filters.sortRelevance")
-                    : t("filters.sortOldest")}
-              </button>
-            ))}
-          </div>
+      {/* The chosen values as Fuselage chips below the boxes (draft, point 3).
+          Only for filters that are switched on: a chip whose field is hidden
+          has no place to be removed from. */}
+      {anyFilter ? (
+        <div class="rcs-chips">
+          {config.filters.rooms && state.rooms.length > 0 ? (
+            <div class="rcs-chipset" data-chips="rooms">
+              {state.rooms.map((id) => (
+                <span class="rcs-chip rcs-chip--on" key={id}>
+                  <Icon name="hash" />
+                  <span class="rcs-chip-label">
+                    <span class="rcs-chip-key">{t("filters.rooms")}</span> {names.get(id) ?? id}
+                  </span>
+                  <button
+                    type="button"
+                    class="rcs-chip-x"
+                    aria-label={`${t("filters.remove")}: ${names.get(id) ?? id}`}
+                    onClick={() => removeRoom(id)}
+                  >
+                    <Icon name="x" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+
+          {config.filters.authors && state.authors.length > 0 ? (
+            <div class="rcs-chipset" data-chips="authors">
+              {state.authors.map((value) => {
+                const free = state.authorsFree.includes(value);
+                const label = authorNames.get(value) ?? value;
+                return (
+                  <span class="rcs-chip rcs-chip--on" key={value} data-free={free ? "true" : undefined}>
+                    <Icon name="user" />
+                    <span class="rcs-chip-label">
+                      <span class="rcs-chip-key">{t("filters.authors")}</span> {label}
+                      {free ? (
+                        <span class="rcs-chip-tag" title={t("filters.freeHint")}>
+                          {t("filters.freeBadge")}
+                        </span>
+                      ) : null}
+                    </span>
+                    <button
+                      type="button"
+                      class="rcs-chip-x"
+                      aria-label={`${t("filters.remove")}: ${label}${free ? ` (${t("filters.freeBadge")})` : ""}`}
+                      onClick={() => removeAuthor(value)}
+                    >
+                      <Icon name="x" />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {config.filters.time && (state.after || state.before) ? (
+            <div class="rcs-chipset" data-chips="time">
+              <span class="rcs-chip rcs-chip--on">
+                <Icon name="calendar" />
+                <span class="rcs-chip-label">
+                  <span class="rcs-chip-key">{t("filters.time")}</span> {period}
+                </span>
+                <button
+                  type="button"
+                  class="rcs-chip-x"
+                  aria-label={`${t("filters.remove")}: ${period}`}
+                  onClick={() => onChange({ after: "", before: "" })}
+                >
+                  <Icon name="x" />
+                </button>
+              </span>
+            </div>
+          ) : null}
+
+          <button type="button" class="rcs-reset" onClick={onReset}>
+            {t("filters.clear")}
+          </button>
         </div>
       ) : null}
     </section>
+  );
+}
+
+/* ------------------------------------------------------------- Sortierung */
+
+/**
+ * The sort select of the summary line (draft, point 4): a Fuselage select box
+ * that opens the three orders. The buttons keep their ids and `aria-pressed`
+ * promise; the trigger carries the current value in `data-sort`.
+ */
+export function SortSelect({
+  t,
+  value,
+  onChange,
+}: {
+  t: Translator;
+  value: "newest" | "relevance" | "oldest";
+  onChange: (mode: "newest" | "relevance" | "oldest") => void;
+}): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const label = (mode: "newest" | "relevance" | "oldest"): string =>
+    mode === "newest"
+      ? t("filters.sortNewest")
+      : mode === "relevance"
+        ? t("filters.sortRelevance")
+        : t("filters.sortOldest");
+
+  // A click next to it and Escape close the list, as with the filter popovers.
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target as Element | null;
+      if (target && boxRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div class="rcs-sort" ref={boxRef}>
+      <button
+        type="button"
+        id="rcs-sort"
+        class={`rcs-chip rcs-select${open ? " rcs-chip--open" : ""}`}
+        data-sort={value}
+        aria-haspopup="true"
+        aria-expanded={open ? "true" : "false"}
+        aria-controls="rcs-sort-list"
+        aria-label={t("filters.sort")}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span class="rcs-chip-key">{t("filters.sort")}</span>
+        <span class="rcs-select-val">{label(value)}</span>
+        <Icon name="caret" class="rcs-chip-caret" />
+      </button>
+      <ul
+        class="rcs-options rcs-sortlist"
+        role="group"
+        id="rcs-sort-list"
+        aria-label={t("filters.sort")}
+        hidden={!open}
+      >
+        {(["newest", "relevance", "oldest"] as const).map((mode) => (
+          <li key={mode} role="presentation">
+            <button
+              type="button"
+              id={`rcs-sort-${mode}`}
+              data-sort={mode}
+              class={`rcs-option${value === mode ? " rcs-option--on" : ""}`}
+              aria-pressed={value === mode ? "true" : "false"}
+              onClick={() => {
+                onChange(mode);
+                setOpen(false);
+                // The clicked choice disappears with the list; without this line
+                // the focus falls back to the page (review finding).
+                boxRef.current?.querySelector<HTMLElement>("#rcs-sort")?.focus();
+              }}
+            >
+              {label(mode)}
+              {value === mode ? <Icon name="check" /> : null}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

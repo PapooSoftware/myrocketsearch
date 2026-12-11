@@ -32,6 +32,58 @@ at least the minor version.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-11
+
+### Changed
+
+- **The search page wears the look of Rocket.Chat.** The layout follows the
+  approved draft in `own/entwurf`: a page title in the size of
+  the directory page with a back arrow and a help icon, one 40 px search field
+  with the search icon, the `/` hint and the primary button beside it, filter
+  selects in the shape of Fuselage boxes (room, person, period, threads, an
+  attachment checkbox) whose chosen values stand as chips below with a link that
+  resets them, sorting and export in the summary line, message rows with a 36 px
+  avatar, bold name, room link, time, tags and a day divider as a centred badge,
+  and a contextual bar on the right for facets and saved searches.
+- **The agent has the composer of Rocket.Chat:** the question on top, below it a
+  grey bar with the spark, the model badge with its dot, the hint text and the
+  send button. The ask button next to the search field is gone — the
+  composer itself is the way into the conversation.
+- **Sorting is a select** (newest, relevance, oldest) in the
+  summary line instead of a segmented control next to the filters; the trigger
+  carries the current value in `data-sort`, the three choices keep their ids
+  `#rcs-sort-<mode>`.
+- The stylesheet gains the Fuselage steps of the client as variables
+  (`--rcs-neutral`, `--rcs-selected`, `--rcs-line`, `--rcs-titles`,
+  `--rcs-soft`, `--rcs-control`, `--rcs-radius-control`). `applyTheme` derives
+  them from the client palette, so light and dark follow Rocket.Chat as before.
+
+### Fixed
+
+- **The three places where the new layout left the approved draft.** The search
+  field inside the room and person popup drew a second frame and a second focus
+  ring inside its 32 px box; the box now carries the frame and the ring alone,
+  the field inside stays bare. The popup rows of both filters carry the
+  checkbox of the draft (chosen = the primary surface with the white tick) and
+  the hit count of the current result, taken from the hit facet — a room or a
+  person without a facet entry keeps its row bare, never a 0 and never a number
+  from an earlier search. A chosen entry stays in the list with a checked box;
+  a click takes it out again, as the cross of its chip does. The closed Threads
+  box names its value for every choice, not only when it differs from the
+  default: the German label of the default choice reads "Threads: einschließen". <!-- lang-de -->
+- The keyboard mark of a popup row left `aria-selected`: in a multi-select
+  listbox that attribute names the choice, and a screen reader has to be able to
+  tell a chosen row from the row the arrows stand on. The mark is the input's
+  `aria-activedescendant` plus `data-active`, which carries the hover background.
+- Nothing a hit shows was dropped in the new layout: avatar, name, room link,
+  time with the full date as title, the tags thread, attachment and edited, the
+  file title, the excerpt with its highlight, the image preview, the attachment
+  block and the three actions (open, context, copy link) stay — and they stay
+  visible, not hover-only. A render test now demands all of them
+  (`test/web/hits-row-parts.test.tsx`).
+- The focus of the search field shows the accent border with the 2 px ring of
+  the draft again; the neutral outline belonged to the old layout.
+
 ## [2.0.0] - 2026-12-09
 
 ### Breaking

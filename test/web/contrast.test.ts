@@ -98,12 +98,46 @@ describe("Root values in the dark theme (stylesheet, mode standalone)", () => {
     }
   });
 
-  it("the active chip stays legible (4.5:1 against the chip surface)", () => {
-    const accent = DARK_CSS["--rcs-accent"] as string;
-    // .rcs-chip--on: background: color-mix(in srgb, var(--rcs-accent) 10%, var(--rcs-panel))
-    const chip = mix(DARK_CSS["--rcs-panel"] as string, accent, 0.1);
-    const value = contrastRatio(accent, chip);
-    expect(value, `chip text against chip surface (${value.toFixed(2)}:1)`).toBeGreaterThanOrEqual(MIN_TEXT);
+  it("the chosen chip stays legible (4.5:1 on the neutral surface)", () => {
+    // Since 2.1.0 the chip is a Fuselage surface (draft, point 3): the neutral
+    // surface carries the title tone, no longer the accent on a 10 % mix.
+    for (const [name, vars] of [
+      ["light", LIGHT_CSS],
+      ["dark", DARK_CSS],
+    ] as const) {
+      const value = contrastRatio(vars["--rcs-titles"] as string, vars["--rcs-neutral"] as string);
+      expect(value, `chip text on the neutral surface, ${name} (${value.toFixed(2)}:1)`).toBeGreaterThanOrEqual(
+        MIN_TEXT,
+      );
+    }
+  });
+
+  it("the chosen facet and the day badge stay legible (4.5:1)", () => {
+    // The chosen facet sits on the selected surface, the day badge on the
+    // neutral one (draft, points 6 and 7).
+    for (const [name, vars] of [
+      ["light", LIGHT_CSS],
+      ["dark", DARK_CSS],
+    ] as const) {
+      const facet = contrastRatio(vars["--rcs-titles"] as string, vars["--rcs-selected"] as string);
+      expect(facet, `chosen facet, ${name} (${facet.toFixed(2)}:1)`).toBeGreaterThanOrEqual(MIN_TEXT);
+      const badge = contrastRatio(vars["--rcs-fg"] as string, vars["--rcs-neutral"] as string);
+      expect(badge, `day badge, ${name} (${badge.toFixed(2)}:1)`).toBeGreaterThanOrEqual(MIN_TEXT);
+    }
+  });
+
+  it("the small labels of a chip stay legible (4.5:1)", () => {
+    // The "free input" tag sits on the selected surface, the key of a chosen chip
+    // on the neutral one; with the muted tone both fell below 4.5:1.
+    for (const [name, vars] of [
+      ["light", LIGHT_CSS],
+      ["dark", DARK_CSS],
+    ] as const) {
+      const tag = contrastRatio(vars["--rcs-titles"] as string, vars["--rcs-selected"] as string);
+      expect(tag, `free tag, ${name} (${tag.toFixed(2)}:1)`).toBeGreaterThanOrEqual(MIN_TEXT);
+      const key = contrastRatio(vars["--rcs-fg"] as string, vars["--rcs-neutral"] as string);
+      expect(key, `chip key, ${name} (${key.toFixed(2)}:1)`).toBeGreaterThanOrEqual(MIN_TEXT);
+    }
   });
 
   it("the accent as border and the strong border reach 3:1", () => {
@@ -243,8 +277,8 @@ describe("Values from the client palette (applyTheme, dark)", () => {
       const text = contrastRatio(accent, surface);
       expect(text, `link against ${surface} (${text.toFixed(2)}:1)`).toBeGreaterThanOrEqual(MIN_TEXT);
     }
-    const chip = contrastRatio(accent, mix(panel, accent, 0.1));
-    expect(chip, `chip text against chip surface (${chip.toFixed(2)}:1)`).toBeGreaterThanOrEqual(MIN_TEXT);
+    const chip = contrastRatio(style.getPropertyValue("--rcs-titles"), style.getPropertyValue("--rcs-neutral"));
+    expect(chip, `chip text on the neutral surface (${chip.toFixed(2)}:1)`).toBeGreaterThanOrEqual(MIN_TEXT);
     const foreground = contrastRatio(style.getPropertyValue("--rcs-accent-fg"), accent);
     expect(foreground, `text on a filled surface (${foreground.toFixed(2)}:1)`).toBeGreaterThanOrEqual(MIN_TEXT);
   });

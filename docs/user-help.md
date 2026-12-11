@@ -184,7 +184,7 @@ the same filter.
 | `is:thread` or `has:thread` | only threads |
 | `is:pinned` or `ist:angeheftet` | only pinned messages | <!-- lang-de -->
 | `is:edited` or `ist:bearbeitet` | only edited messages | <!-- lang-de -->
-| `order:relevance` / `order:old` (also `sort:` / `sortierung:`) | sort order for this search; a sort chosen in the filter bar wins |
+| `order:relevance` / `order:old` (also `sort:` / `sortierung:`) | sort order for this search; a sort chosen in the summary line above the hits wins |
 | `"exact phrase"` | that phrase only |
 | `-word` | exclude messages containing the word, also where it only appears as a word beginning |
 | `-in:marketing`, `-autor:anna`, `-mentions:mira`, `-hat:datei`, `-is:pinned` | a minus before a filter excludes that condition (`-from:me` excludes your own messages) | <!-- lang-de -->

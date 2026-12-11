@@ -90,6 +90,9 @@ function fakeApi(calls: RoomCall[] = [], rooms: RoomInfo[] = manyRooms): Api {
       return { rooms: slice, ...(next !== undefined ? { next } : {}) };
     },
     users: async () => ({ users: [] as UserSuggestion[] }),
+    // The chip fetches the names of ids that neither list knows; a chosen room
+    // reaches that path even before the first page is loaded.
+    roomsById: async (ids: string[]) => ids.map((id) => ({ id, name: id, type: "c" })),
   } as unknown as Api;
 }
 
@@ -100,6 +103,7 @@ function show(
   initial: UIState,
   api: Api = fakeApi(),
   changes: Partial<UIState>[] = [],
+  facetRoomCounts: Map<string, number> = new Map(),
 ): HTMLElement {
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -119,6 +123,8 @@ function show(
         },
         onReset: () => undefined,
         facetRoomNames: new Map(),
+        facetRoomCounts,
+        facetAuthorCounts: new Map(),
         authorLabels: new Map(),
       }),
       host as HTMLElement,
@@ -179,6 +185,25 @@ afterEach(() => {
 });
 
 describe("Room chip: the list when it opens (K-065)", () => {
+  it("shows one box: the inner field carries no border and no ring of its own", async () => {
+    // Draft, point 3: the popover field is ONE field of 32 px with a 1 px
+    // stroke, and the focus is shown once on that box. Without an own class the
+    // browser paints the input's default frame plus its focus ring inside it —
+    // a box in a box (measured 10.12.2026, .yesmem/tmp/ui-2.1.0/auswahl.png).
+    const container = show(baseState());
+    const input = await openRoomField(container);
+    const box = container.querySelector<HTMLElement>('[data-filter="rooms"] .rcs-fpop-in');
+
+    expect(box, "the field sits in its box").not.toBeNull();
+    expect(input.parentElement, "the field is the box's child").toBe(box);
+    expect(input.classList.contains("rcs-fpop-input"), "the field carries its own class").toBe(true);
+    // `.rcs-input` paints a second ring on :focus-visible — that ring belongs to
+    // the box alone (.rcs-fpop-in:focus-within).
+    expect(input.classList.contains("rcs-input"), "no class with an own focus ring").toBe(false);
+    expect(box?.querySelector("svg"), "the box carries the search icon").not.toBeNull();
+    expect(container.querySelectorAll('[data-filter="rooms"] .rcs-fpop-in [class~="rcs-input"]')).toHaveLength(0);
+  });
+
   it("shows the first page on opening, without a key press", async () => {
     const calls: RoomCall[] = [];
     const container = show(baseState(), fakeApi(calls));
@@ -275,7 +300,7 @@ describe("Room chip: the list when it opens (K-065)", () => {
 
     expect(changes.at(-1)).toEqual({ rooms: ["r-000"] });
     expect(optionsIn(container), "the list closes after the choice").toHaveLength(0);
-    const chip = container.querySelector('[data-filter="rooms"] .rcs-chip--on');
+    const chip = container.querySelector('[data-chips="rooms"] .rcs-chip--on');
     expect(chip?.textContent).toContain("room-000");
   });
 
@@ -529,5 +554,101 @@ describe("Room chip: the list when it opens (K-065)", () => {
 
     expect(optionsIn(container)).toHaveLength(5);
     expect(calls).toBe(2);
+  });
+});
+
+/*
+ * The rows of the Raum popup (draft, point 3): every row carries a checkbox
+ * (checked = chosen), the name, the type and the hit count of the current
+ * result. The count comes from the hit facet — a room without a number there
+ * shows none, never a 0 and never an older number.
+ */
+
+describe("Room chip: the rows of the popup", () => {
+  const rowsIn = (container: HTMLElement): HTMLElement[] => optionsIn(container) as HTMLElement[];
+
+  it("shows a checkbox on every row, checked only for a chosen room", async () => {
+    const container = show({ ...baseState(), rooms: ["r-001"] });
+    await openRoomField(container);
+    await settle();
+
+    const rows = rowsIn(container);
+    const chosen = rows.find((row) => row.textContent?.includes("room-001"));
+    const other = rows.find((row) => row.textContent?.includes("room-000"));
+    expect(chosen, "a chosen room stays in the list").toBeDefined();
+    expect(chosen?.querySelector(".rcs-tick"), "every row carries a checkbox").not.toBeNull();
+    expect(chosen?.querySelector(".rcs-tick")?.classList.contains("rcs-tick--on"), "chosen = checked").toBe(true);
+    expect(chosen?.getAttribute("aria-selected"), "the choice is the selection").toBe("true");
+    expect(other?.querySelector(".rcs-tick"), "an unchosen row carries the box too").not.toBeNull();
+    expect(other?.querySelector(".rcs-tick")?.classList.contains("rcs-tick--on")).toBe(false);
+    expect(other?.getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("names the hit count of the current result right-aligned", async () => {
+    const container = show(baseState(), fakeApi(), [], new Map([["r-000", 412]]));
+    await openRoomField(container);
+    await settle();
+
+    const rows = rowsIn(container);
+    const counted = rows.find((row) => row.textContent?.includes("room-000"));
+    const uncounted = rows.find((row) => row.textContent?.includes("room-001"));
+    expect(counted?.querySelector(".rcs-suggestion-hits")?.textContent?.trim()).toBe("412");
+    expect(uncounted?.querySelector(".rcs-suggestion-hits"), "no count, no number").toBeNull();
+    expect(
+      uncounted?.querySelector(".rcs-suggestion-hits, .rcs-suggestion-count"),
+      "never an invented 0",
+    ).toBeNull();
+  });
+
+  it("removes a chosen room on a click on its checked row", async () => {
+    const changes: Partial<UIState>[] = [];
+    const container = show({ ...baseState(), rooms: ["r-000"] }, fakeApi(), changes);
+    await openRoomField(container);
+    await settle();
+
+    const row = rowsIn(container).find((entry) => entry.textContent?.includes("room-000"));
+    await act(async () => {
+      row?.click();
+    });
+
+    expect(changes.at(-1)).toEqual({ rooms: [] });
+  });
+
+  it("keeps the keyboard mark apart from the choice", async () => {
+    const container = show(baseState(), fakeApi());
+    const input = await openRoomField(container);
+    await settle();
+
+    await press(input, "ArrowDown");
+    const first = rowsIn(container)[0];
+    expect(first?.getAttribute("data-active"), "the mark is the active row").toBe("true");
+    expect(first?.getAttribute("aria-selected"), "marked is not chosen").toBe("false");
+  });
+
+  it("does not take a chosen room out on an unmarked Enter", async () => {
+    // A chosen row stays in the list with a checked box, so row 0 can be one
+    // already chosen. An unmarked Enter takes the first unchosen row instead;
+    // only a marked row toggles. Without this line the very first Enter after
+    // opening would silently drop the filter.
+    const changes: Partial<UIState>[] = [];
+    const container = show({ ...baseState(), rooms: ["r-000"] }, fakeApi(), changes);
+    const input = await openRoomField(container);
+    await settle();
+
+    await press(input, "Enter");
+
+    expect(changes.at(-1)).toEqual({ rooms: ["r-000", "r-001"] });
+  });
+
+  it("takes a marked chosen room out on Enter", async () => {
+    const changes: Partial<UIState>[] = [];
+    const container = show({ ...baseState(), rooms: ["r-000"] }, fakeApi(), changes);
+    const input = await openRoomField(container);
+    await settle();
+
+    await press(input, "ArrowDown");
+    await press(input, "Enter");
+
+    expect(changes.at(-1)).toEqual({ rooms: [] });
   });
 });

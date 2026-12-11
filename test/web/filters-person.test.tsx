@@ -126,6 +126,7 @@ function show(
   api: Api = fakeApi(),
   changes: Partial<UIState>[] = [],
   authorLabels: Map<string, string> = new Map(),
+  facetAuthorCounts: Map<string, number> = new Map(),
 ): HTMLElement {
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -145,6 +146,8 @@ function show(
         },
         onReset: () => undefined,
         facetRoomNames: new Map(),
+        facetRoomCounts: new Map(),
+        facetAuthorCounts,
         authorLabels,
       }),
       host as HTMLElement,
@@ -222,7 +225,7 @@ describe("Contact chip: suggestions from the interface", () => {
     });
 
     expect(changes.at(-1)).toEqual({ authors: ["anna"], authorsFree: [] });
-    const chip = container.querySelector('[data-filter="authors"] .rcs-chip--on');
+    const chip = container.querySelector('[data-chips="authors"] .rcs-chip--on');
     expect(chip?.textContent, "the chip shows the name").toContain("Anna Example");
     expect(chip?.textContent, "the chip does not name the username").not.toContain("anna");
     expect(chip?.querySelector(".rcs-chip-tag"), "no free input").toBeNull();
@@ -249,7 +252,7 @@ describe("Contact chip: suggestions from the interface", () => {
     const changes: Partial<UIState>[] = [];
     const container = show(state, fakeApi(), changes);
 
-    const chips = [...container.querySelectorAll<HTMLElement>('[data-filter="authors"] .rcs-chip--on')];
+    const chips = [...container.querySelectorAll<HTMLElement>('[data-chips="authors"] .rcs-chip--on')];
     expect(chips).toHaveLength(2);
     const freeChip = chips.find((chip) => chip.textContent?.includes("mrs-synth-inactive"));
     const normalChip = chips.find((chip) => chip.textContent?.includes("anna"));
@@ -553,7 +556,7 @@ describe("Contact chip: the hit facet's authors as a second source (K-045)", () 
 
     await press(input, "ArrowDown");
     const before = [...container.querySelectorAll('[role="option"]')].find(
-      (row) => row.getAttribute("aria-selected") === "true",
+      (row) => row.getAttribute("data-active") === "true",
     );
     expect(before?.textContent).toContain("Mira Example");
 
@@ -563,7 +566,7 @@ describe("Contact chip: the hit facet's authors as a second source (K-045)", () 
     });
 
     const marked = [...container.querySelectorAll('[role="option"]')].find(
-      (row) => row.getAttribute("aria-selected") === "true",
+      (row) => row.getAttribute("data-active") === "true",
     );
     expect(marked?.textContent, "the mark stays with Mira").toContain("Mira Example");
 
@@ -586,8 +589,63 @@ describe("Contact chip: the hit facet's authors as a second source (K-045)", () 
     });
 
     expect(changes.at(-1)).toEqual({ authors: ["mira"], authorsFree: [] });
-    const chip = container.querySelector('[data-filter="authors"] .rcs-chip--on');
+    const chip = container.querySelector('[data-chips="authors"] .rcs-chip--on');
     expect(chip?.textContent).toContain("Mira Example");
     expect(chip?.querySelector(".rcs-chip-tag")).toBeNull();
+  });
+});
+
+/*
+ * The rows of the Person popup (draft, point 3): the same pattern as the rooms —
+ * a checkbox (checked = chosen) and the hit count of the current result. The
+ * number of shared rooms keeps its place and its meaning: it names the sort
+ * order of the suggestion list (K-045), not the hits.
+ */
+
+describe("Contact chip: the rows of the popup", () => {
+  const rowsIn = (container: HTMLElement): HTMLElement[] => optionsIn(container) as HTMLElement[];
+
+  it("shows a checkbox on every row, checked only for a chosen person", async () => {
+    const container = show({ ...baseState(), authors: ["anton"] }, fakeApi());
+    await openAuthorField(container);
+    await settle();
+
+    const rows = rowsIn(container);
+    const chosen = rows.find((row) => row.textContent?.includes("Anton Second"));
+    const other = rows.find((row) => row.textContent?.includes("Anna Example"));
+    expect(chosen, "a chosen person stays in the list").toBeDefined();
+    expect(chosen?.querySelector(".rcs-tick")?.classList.contains("rcs-tick--on"), "chosen = checked").toBe(true);
+    expect(chosen?.getAttribute("aria-selected"), "the choice is the selection").toBe("true");
+    expect(other?.querySelector(".rcs-tick")?.classList.contains("rcs-tick--on")).toBe(false);
+    expect(other?.getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("names the hit count of the current result beside the shared rooms", async () => {
+    const counts = new Map([["anna", 233]]);
+    const container = show(baseState(), fakeApi(), [], new Map(), counts);
+    await openAuthorField(container);
+    await settle();
+
+    const rows = rowsIn(container);
+    const counted = rows.find((row) => row.textContent?.includes("Anna Example"));
+    const uncounted = rows.find((row) => row.textContent?.includes("Anton Second"));
+    expect(counted?.querySelector(".rcs-suggestion-hits")?.textContent?.trim()).toBe("233");
+    expect(counted?.querySelector(".rcs-suggestion-count")?.textContent, "the shared rooms stay").toBe("3");
+    expect(uncounted?.querySelector(".rcs-suggestion-hits"), "no count, no number").toBeNull();
+    expect(uncounted?.querySelector(".rcs-suggestion-count")?.textContent, "the shared rooms stay").toBe("1");
+  });
+
+  it("removes a chosen person on a click on her checked row", async () => {
+    const changes: Partial<UIState>[] = [];
+    const container = show({ ...baseState(), authors: ["anna"] }, fakeApi(), changes);
+    await openAuthorField(container);
+    await settle();
+
+    const row = rowsIn(container).find((entry) => entry.textContent?.includes("Anna Example"));
+    await act(async () => {
+      row?.click();
+    });
+
+    expect(changes.at(-1)).toEqual({ authors: [], authorsFree: [] });
   });
 });

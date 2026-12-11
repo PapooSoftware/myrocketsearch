@@ -5,6 +5,11 @@
 
 /* ------------------------------------------------------------- Base values */
 
+/* The tokens of the page. The Fuselage steps from Rocket.Chat 8.9
+   (the approved 2.1.0 draft): the second and third surface
+   (--rcs-neutral, --rcs-selected), the soft stroke (--rcs-line), the title tone
+   (--rcs-titles) and the ring of the focus (--rcs-soft). `applyTheme` fills the
+   same names from the client palette. Controls are 40 px high with a 4 px radius. */
 :root {
   --rcs-fg: #1f2329;
   --rcs-muted: #6c727a;
@@ -20,8 +25,16 @@
   --rcs-mark-fg: #1f2329;
   --rcs-error: #b3261e;
   --rcs-warn: #8a5a00;
+  --rcs-neutral: #e4e7ea;
+  --rcs-hover: #f2f3f5;
+  --rcs-selected: #d7dbe0;
+  --rcs-line: #ebecef;
+  --rcs-titles: #1f2329;
+  --rcs-soft: #d1ebfe;
   --rcs-radius: 6px;
   --rcs-radius-lg: 10px;
+  --rcs-control: 40px;
+  --rcs-radius-control: 4px;
   color-scheme: light dark;
 }
 
@@ -42,6 +55,12 @@
     --rcs-mark-fg: #e6e8eb;
     --rcs-error: #ff8a80;
     --rcs-warn: #ffbf66;
+    --rcs-neutral: #2f343d;
+    --rcs-hover: #2f343d;
+    --rcs-selected: #404754;
+    --rcs-line: #2f343d;
+    --rcs-titles: #f2f3f5;
+    --rcs-soft: #0d3c7a;
   }
 }
 
@@ -122,9 +141,16 @@ kbd {
   top: 0;
   z-index: 10;
   margin: 0 -28px;
-  padding: 12px 28px 0;
-  background: color-mix(in srgb, var(--rcs-bg) 92%, transparent);
-  backdrop-filter: saturate(1.4) blur(8px);
+  padding: 16px 28px 0;
+  background: var(--rcs-panel);
+}
+
+/* In the frame of the chat page the head is not sticky: it is a good fifth of
+   the small frame, and a stuck head would cover the summary line and the first
+   rows while scrolling (measured in the browser suite). */
+.rcs-shell[data-embed="home"] .rcs-head,
+.rcs-shell[data-embed="overlay"] .rcs-head {
+  position: static;
 }
 
 .rcs-titlerow {
@@ -134,36 +160,38 @@ kbd {
   min-height: 32px;
 }
 
+/* The back arrow is an icon button before the title, as on Rocket.Chat's
+   directory page - no frame of its own. */
 .rcs-back {
   width: 32px;
   height: 32px;
   display: grid;
   place-items: center;
-  border-radius: var(--rcs-radius);
-  border: 1px solid var(--rcs-border);
-  background: var(--rcs-panel);
+  border: 0;
+  border-radius: var(--rcs-radius-control);
+  background: none;
   color: var(--rcs-muted);
   cursor: pointer;
 }
 
 .rcs-back:hover {
-  color: var(--rcs-fg);
-  border-color: var(--rcs-border-strong);
+  background: var(--rcs-hover);
+  color: var(--rcs-titles);
 }
 
 .rcs-back svg {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
 }
 
-/* Carries the page heading (h1), therefore without the browser's defaults. */
+/* Carries the page heading (h1): Rocket.Chat's page title is 24/32 bold in
+   the title tone, not a small uppercase line. */
 .rcs-eyebrow {
   margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--rcs-muted);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 32px;
+  color: var(--rcs-titles);
 }
 
 .rcs-title {
@@ -179,28 +207,42 @@ kbd {
   align-items: center;
 }
 
+/* The help button of the page head is an icon button on the right; its text
+   stays the accessible name. */
+.rcs-head .rcs-btntext {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .rcs-button {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  border: 1px solid var(--rcs-border);
-  background: var(--rcs-panel);
-  color: var(--rcs-fg);
-  border-radius: var(--rcs-radius);
-  padding: 7px 12px;
+  /* min-height instead of a fixed height: a label that wraps at 200 % zoom must
+     not run out of its box. */
+  min-height: 32px;
+  border: 0;
+  background: var(--rcs-neutral);
+  color: var(--rcs-titles);
+  border-radius: var(--rcs-radius-control);
+  padding: 4px 12px;
   cursor: pointer;
   font-weight: 500;
   font-size: 13px;
 }
 
 .rcs-button:hover {
-  border-color: var(--rcs-border-strong);
+  background: var(--rcs-selected);
 }
 
 .rcs-button--primary {
   background: var(--rcs-accent);
   color: var(--rcs-accent-fg);
-  border-color: transparent;
 }
 
 .rcs-button--primary:hover {
@@ -208,14 +250,13 @@ kbd {
 }
 
 .rcs-button--ghost {
-  border-color: transparent;
   background: none;
   color: var(--rcs-muted);
 }
 
 .rcs-button--ghost:hover {
-  background: var(--rcs-panel-2);
-  color: var(--rcs-fg);
+  background: var(--rcs-hover);
+  color: var(--rcs-titles);
 }
 
 .rcs-button[disabled] {
@@ -224,45 +265,52 @@ kbd {
 }
 
 .rcs-button svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
 }
 
 /* --------------------------------------------------------------- Search row */
 
+/* One Fuselage text input, the primary button beside it (draft, point 2):
+   no box in the box, 40 px high, 4 px radius, the ring only on focus. */
 .rcs-searchform {
-  margin-top: 12px;
+  margin-top: 16px;
   position: relative;
 }
 
+.rcs-searchrow {
+  display: flex;
+  gap: 8px;
+}
+
 .rcs-qbox {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 52px;
-  padding: 0 7px 0 16px;
+  gap: 8px;
+  height: var(--rcs-control);
+  padding: 0 12px;
   background: var(--rcs-panel);
   border: 1px solid var(--rcs-border-strong);
-  border-radius: 12px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px rgba(15, 23, 42, 0.06);
+  border-radius: var(--rcs-radius-control);
 }
 
 .rcs-qbox:hover {
   border-color: var(--rcs-muted);
 }
 
-/* The focus lies on the border, not in a blue glow (K-033): a neutral,
-   strong outline instead of the 4-px ring. The resting box shadow stays
-   (it is neutral, no glow). Against surface and ground the border stays
-   above 3:1, so the focus remains recognisable. */
+/* The focus of a Fuselage input: highlight border plus a 2 px ring in the
+   soft step (draft, point 2). */
 .rcs-qbox:focus-within {
-  border-color: var(--rcs-fg);
+  border-color: var(--rcs-accent);
+  box-shadow: 0 0 0 2px var(--rcs-soft);
 }
 
 .rcs-qicon {
   width: 20px;
   height: 20px;
-  color: var(--rcs-accent);
+  color: var(--rcs-muted);
   flex: none;
 }
 
@@ -272,10 +320,18 @@ kbd {
   border: 0;
   outline: none;
   background: none;
-  font-size: 17px;
-  font-weight: 500;
-  color: var(--rcs-fg);
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--rcs-titles);
   padding: 6px 0;
+}
+
+/* The search field fills its 40 px box exactly; the admin and date fields keep
+   their own padding and stay as tall as their content (a height of 100 % there
+   stretched them over the card foot). */
+.rcs-qbox .rcs-input {
+  height: 100%;
+  padding: 0;
 }
 
 /* The field turns the default ring off, because the box itself shows the
@@ -287,13 +343,13 @@ kbd {
 }
 
 .rcs-qclear {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 50%;
-  background: var(--rcs-panel-2);
+  border-radius: var(--rcs-radius-control);
+  background: none;
   color: var(--rcs-muted);
   flex: none;
   cursor: pointer;
@@ -307,34 +363,29 @@ kbd {
 }
 
 .rcs-qclear:hover {
-  background: var(--rcs-border);
-  color: var(--rcs-fg);
+  background: var(--rcs-hover);
+  color: var(--rcs-titles);
 }
 
 .rcs-qclear svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
 }
 
+/* The "/" hint of the draft: a 10/16 bold keycap in the hint tone. */
 .rcs-qkey {
   flex: none;
-}
-
-.rcs-qask {
-  height: 38px;
-  padding: 0 14px;
-  border-radius: 8px;
-  gap: 7px;
-  border-color: color-mix(in srgb, var(--rcs-accent) 35%, var(--rcs-border));
-  color: var(--rcs-accent);
-  background: color-mix(in srgb, var(--rcs-accent) 10%, var(--rcs-panel));
-  font-weight: 600;
+  font: 700 10px/16px var(--rcs-font, system-ui, sans-serif);
+  color: var(--rcs-muted);
+  border: 1px solid var(--rcs-border-strong);
+  border-radius: var(--rcs-radius-control);
+  padding: 0 6px;
+  background: none;
 }
 
 .rcs-qgo {
-  height: 38px;
-  padding: 0 18px;
-  border-radius: 8px;
+  height: var(--rcs-control);
+  padding: 0 16px;
   font-size: 14px;
 }
 
@@ -348,9 +399,10 @@ kbd {
   margin-top: 6px;
   z-index: 30;
   background: var(--rcs-panel);
-  border: 1px solid var(--rcs-border);
-  border-radius: var(--rcs-radius-lg);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(15, 23, 42, 0.16);
+  border-radius: var(--rcs-radius-control);
+  box-shadow:
+    0 0 12px color-mix(in srgb, var(--rcs-fg) 14%, transparent),
+    0 0 2px color-mix(in srgb, var(--rcs-fg) 8%, transparent);
   overflow: hidden;
 }
 
@@ -363,11 +415,10 @@ kbd {
 }
 
 .rcs-poph {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--rcs-hint);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  color: var(--rcs-muted);
   padding: 6px 8px 4px;
 }
 
@@ -380,23 +431,60 @@ kbd {
 .rcs-suggestion {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 8px;
-  border-radius: var(--rcs-radius);
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--rcs-radius-control);
   cursor: pointer;
   text-align: start;
 }
 
 .rcs-suggestion svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   color: var(--rcs-muted);
   flex: none;
 }
 
+/* The keyboard mark: the row the arrows stand on. In the filter popups it no
+   longer rides on aria-selected — that attribute names the choice of the
+   multi-select list, so a chosen row stays marked as chosen while the arrows
+   wander (data-active there). The main search box has no selection at all:
+   its rows keep aria-selected as the mark, as before. */
 .rcs-suggestion:hover,
+.rcs-suggestion[data-active="true"],
 .rcs-suggestion[aria-selected="true"] {
-  background: color-mix(in srgb, var(--rcs-accent) 10%, var(--rcs-panel));
+  background: var(--rcs-hover);
+}
+
+/* The checkbox of a popup row: unchecked is the 2 px stroke in the medium step,
+   checked is the primary surface with the white tick (draft, .options .opt i).
+   Decorative — the row's aria-selected carries the state for a screen reader. */
+.rcs-tick {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  /* The draft's --stroke-medium: --rcs-hint carries that step in both themes. */
+  border: 2px solid var(--rcs-hint);
+  border-radius: 2px;
+  position: relative;
+}
+
+.rcs-tick--on {
+  background: var(--rcs-accent);
+  border-color: var(--rcs-accent);
+}
+
+.rcs-tick--on::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 0;
+  width: 5px;
+  height: 9px;
+  border: solid var(--rcs-accent-fg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
 }
 
 .rcs-suggestion-label {
@@ -407,7 +495,24 @@ kbd {
   white-space: nowrap;
 }
 
+/* The room name fills its row and may wrap: the room picker is chosen by name,
+   an ellipsis would hide the part that decides. */
+.rcs-suggestion-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .rcs-suggestion-count {
+  color: var(--rcs-hint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The hit count of a popup row (draft, point 3): right-aligned in the
+   annotation tone, the same step as the shared-rooms number beside it. */
+.rcs-suggestion-hits {
+  margin-inline-start: 8px;
   color: var(--rcs-hint);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -487,10 +592,11 @@ kbd {
 
 .rcs-filters {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   padding: 12px 0;
-  border-bottom: 1px solid var(--rcs-border);
+  border-bottom: 1px solid var(--rcs-line);
 }
 
 .rcs-chiprow {
@@ -498,7 +604,7 @@ kbd {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  flex: 1;
+  flex: 1 1 100%;
   min-width: 0;
 }
 
@@ -507,48 +613,107 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* The chosen values below the boxes (draft, point 3): Fuselage chips, 4 px
+   radius, neutral surface. */
+.rcs-chips {
+  display: flex;
+  flex: 1 1 100%;
   flex-wrap: wrap;
-  order: var(--rcs-order, 0);
+  align-items: center;
+  gap: 8px;
+}
+
+.rcs-chipset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .rcs-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--rcs-border-strong);
-  background: var(--rcs-panel);
-  color: var(--rcs-fg);
-  font-size: 13px;
+  gap: 4px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border: 0;
+  border-radius: var(--rcs-radius-control);
+  background: var(--rcs-neutral);
+  color: var(--rcs-titles);
+  font-size: 12px;
   font-weight: 500;
+  line-height: 16px;
   cursor: pointer;
 }
 
-.rcs-chip:hover {
+.rcs-chip svg {
+  width: 16px;
+  height: 16px;
+  color: var(--rcs-muted);
+  flex: none;
+}
+
+/* The chosen chip carries the title tone; the class itself stays as the marker
+   the tests read, its surface comes from .rcs-chip. */
+.rcs-chip--on svg {
+  color: var(--rcs-titles);
+}
+
+/* The select box of a filter (draft, point 3): 40 px, 1 px stroke, 4 px radius.
+   It carries the name and, when values are chosen, their number. */
+.rcs-select {
+  height: var(--rcs-control);
+  min-width: 120px;
+  padding: 0 8px 0 12px;
+  gap: 8px;
+  border: 1px solid var(--rcs-border-strong);
+  border-radius: var(--rcs-radius-control);
+  background: var(--rcs-panel);
+  color: var(--rcs-muted);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.rcs-select:hover {
   border-color: var(--rcs-muted);
 }
 
-.rcs-chip svg {
-  width: 14px;
-  height: 14px;
+/* The draft shows the boxes without a leading icon; the caret stays right. */
+.rcs-select > svg:first-child {
+  display: none;
+}
+
+.rcs-select .rcs-chip-caret {
+  margin-inline-start: auto;
   color: var(--rcs-muted);
 }
 
-.rcs-chip--on {
-  background: color-mix(in srgb, var(--rcs-accent) 10%, var(--rcs-panel));
-  border-color: transparent;
-  color: var(--rcs-accent);
-  padding-inline-end: 4px;
+.rcs-select.rcs-chip--on {
+  background: var(--rcs-panel);
+  color: var(--rcs-titles);
+  font-weight: 500;
 }
 
-.rcs-chip--on svg {
-  color: var(--rcs-accent);
+.rcs-chip--open,
+.rcs-select.rcs-chip--open {
+  border-color: var(--rcs-accent);
+  box-shadow: 0 0 0 2px var(--rcs-soft);
 }
 
-.rcs-chip--open {
-  border-color: var(--rcs-fg);
+/* Number of chosen values in the box. */
+.rcs-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--rcs-accent);
+  color: var(--rcs-accent-fg);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
 }
 
 .rcs-chip-key {
@@ -556,36 +721,53 @@ kbd {
   font-weight: 400;
 }
 
+/* The key of a chosen chip stays legible on the neutral surface: the muted
+   step reaches only 3.9:1 there, the default tone carries it. */
 .rcs-chip--on .rcs-chip-key {
-  color: color-mix(in srgb, var(--rcs-accent) 70%, var(--rcs-fg));
+  color: var(--rcs-fg);
+}
+
+/* In a select box the label keeps the hint tone and the chosen value the title
+   tone (draft, point 3: the Threads box shows label and value) — also when the
+   box carries a value that differs from the default. */
+.rcs-select .rcs-chip-key {
+  color: var(--rcs-muted);
+  font-weight: 400;
+}
+
+.rcs-select-val {
+  color: var(--rcs-titles);
 }
 
 /* Marker of free input on the person chip (K-018): the value was
    typed, not chosen from the suggestion list. */
 .rcs-chip-tag {
   margin-inline-start: 6px;
-  padding: 0 6px;
-  border: 1px solid color-mix(in srgb, var(--rcs-accent) 45%, transparent);
-  border-radius: 999px;
-  color: var(--rcs-muted);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.6;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--rcs-radius-control);
+  background: var(--rcs-selected);
+  /* Title tone instead of the muted one: on the selected surface the muted
+     step falls below 4.5:1 (measured in the review). */
+  color: var(--rcs-titles);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
   white-space: nowrap;
 }
 
 .rcs-chip-caret {
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
 }
 
 .rcs-chip-x {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--rcs-radius-control);
   background: none;
   color: inherit;
   cursor: pointer;
@@ -593,19 +775,35 @@ kbd {
 }
 
 .rcs-chip-x:hover {
-  background: color-mix(in srgb, var(--rcs-accent) 14%, transparent);
+  background: var(--rcs-selected);
 }
 
 .rcs-chip-x svg {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
 }
 
 .rcs-chip--label {
   cursor: pointer;
 }
 
+/* The attachment checkbox beside its label (draft, point 3). */
+.rcs-check {
+  height: var(--rcs-control);
+  padding: 0 4px;
+  gap: 8px;
+  background: none;
+  color: var(--rcs-fg);
+  font-size: 14px;
+}
+
+.rcs-check > svg {
+  display: none;
+}
+
 .rcs-chip--label input {
+  width: 16px;
+  height: 16px;
   accent-color: var(--rcs-accent);
   margin: 0;
 }
@@ -614,10 +812,11 @@ kbd {
   border: 0;
   background: none;
   color: var(--rcs-accent);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
-  padding: 4px 6px;
-  border-radius: 4px;
+  height: 28px;
+  padding: 0 4px;
+  border-radius: var(--rcs-radius-control);
   cursor: pointer;
 }
 
@@ -625,35 +824,30 @@ kbd {
   text-decoration: underline;
 }
 
+/* Sort select of the summary line (draft, point 4). */
 .rcs-sort {
-  flex: none;
-  align-self: flex-start;
-}
-
-.rcs-seg {
+  position: relative;
   display: inline-flex;
-  padding: 2px;
-  border-radius: var(--rcs-radius);
-  background: var(--rcs-panel-2);
-  border: 1px solid var(--rcs-border);
 }
 
-.rcs-seg button {
-  border: 0;
-  background: none;
-  min-height: 24px;
-  padding: 0 10px;
-  border-radius: 4px;
-  font-size: 12.5px;
-  color: var(--rcs-muted);
-  font-weight: 500;
-  cursor: pointer;
+.rcs-sort .rcs-select {
+  min-width: 160px;
+  height: 32px;
+  font-size: 13px;
 }
 
-.rcs-seg button[aria-pressed="true"] {
+.rcs-sortlist {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  width: 200px;
+  padding: 4px;
   background: var(--rcs-panel);
-  color: var(--rcs-fg);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+  border-radius: var(--rcs-radius-control);
+  box-shadow:
+    0 0 12px color-mix(in srgb, var(--rcs-fg) 14%, transparent),
+    0 0 2px color-mix(in srgb, var(--rcs-fg) 8%, transparent);
 }
 
 /* ------------------------------------------------------ Popover at the filter */
@@ -665,9 +859,10 @@ kbd {
   z-index: 20;
   width: 300px;
   background: var(--rcs-panel);
-  border: 1px solid var(--rcs-border);
-  border-radius: var(--rcs-radius-lg);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(15, 23, 42, 0.16);
+  border-radius: var(--rcs-radius-control);
+  box-shadow:
+    0 0 12px color-mix(in srgb, var(--rcs-fg) 14%, transparent),
+    0 0 2px color-mix(in srgb, var(--rcs-fg) 8%, transparent);
   color: var(--rcs-fg);
   font-weight: 400;
   cursor: default;
@@ -678,21 +873,54 @@ kbd {
   width: 280px;
 }
 
-/* Field in the filter popover: the same neutral outline as the focus of the
-   search row (K-033), no blue glow. */
+/* Field in the filter popover: a Fuselage input of 32 px with the 1 px
+   stroke, the focus carries the accent plus the 2 px ring (draft, point 3).
+   The box carries the frame and the focus; the field inside stays bare — its
+   own border and its own ring would draw a second box in the box. */
 .rcs-fpop-in {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: var(--rcs-radius);
-  border: 1px solid var(--rcs-muted);
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--rcs-radius-control);
+  border: 1px solid var(--rcs-border-strong);
 }
 
-.rcs-fpop-in .rcs-input {
+.rcs-fpop-in:focus-within {
+  border-color: var(--rcs-accent);
+  box-shadow: 0 0 0 2px var(--rcs-soft);
+}
+
+.rcs-fpop-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
   font-size: 14px;
   font-weight: 400;
+  color: var(--rcs-titles);
+}
+
+/* The global ring would draw a second outline inside the box: the single focus
+   of the field is the box's (.rcs-fpop-in:focus-within). Specificity (0,2,0)
+   beats the global rule's (0,1,0). */
+.rcs-fpop-input:focus-visible {
+  outline: none;
+}
+
+.rcs-fpop-input::placeholder {
+  color: var(--rcs-hint);
+}
+
+/* The browser's own clear cross of type="search" would stand inside the box
+   beside the field — the box is the only frame, so the cross goes. */
+.rcs-fpop-input::-webkit-search-cancel-button,
+.rcs-fpop-input::-webkit-search-decoration {
+  display: none;
 }
 
 .rcs-fpop-in svg {
@@ -728,12 +956,18 @@ kbd {
 }
 
 .rcs-preset {
-  border: 1px solid var(--rcs-border);
-  background: var(--rcs-panel-2);
-  border-radius: 999px;
-  padding: 4px 10px;
+  border: 1px solid var(--rcs-border-strong);
+  background: var(--rcs-panel);
+  border-radius: var(--rcs-radius-control);
+  height: 28px;
+  padding: 0 10px;
   font-size: 12px;
+  color: var(--rcs-titles);
   cursor: pointer;
+}
+
+.rcs-preset:hover {
+  background: var(--rcs-hover);
 }
 
 .rcs-preset--on {
@@ -774,25 +1008,31 @@ kbd {
   width: 100%;
   border: 0;
   background: none;
-  border-radius: var(--rcs-radius);
-  padding: 7px 8px;
+  border-radius: var(--rcs-radius-control);
+  padding: 6px 8px;
+  min-height: 32px;
+  color: var(--rcs-fg);
+  font-size: 14px;
   text-align: start;
   cursor: pointer;
 }
 
 .rcs-option:hover {
-  background: var(--rcs-panel-2);
+  background: var(--rcs-hover);
 }
 
+/* The chosen order stays legible in both themes: the title tone carries it,
+   not the accent (AA on the popup surface in light and dark). */
 .rcs-option--on {
-  color: var(--rcs-accent);
-  font-weight: 600;
+  color: var(--rcs-titles);
+  font-weight: 700;
 }
 
 .rcs-option svg {
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   margin-inline-start: auto;
+  color: var(--rcs-titles);
 }
 
 /* ------------------------------------------------------------ Result list */
@@ -802,7 +1042,7 @@ kbd {
   /* The column stands before the result list in the tree, so that the key order
      follows the visible one in the narrow form; its place on the right comes
      from the grid, not from the order. */
-  grid-template-columns: minmax(0, 1fr) 280px;
+  grid-template-columns: minmax(0, 1fr) 305px;
   grid-template-areas: "main facets";
   gap: 28px;
   align-items: start;
@@ -811,6 +1051,31 @@ kbd {
 
 .rcs-body > main {
   grid-area: main;
+}
+
+/* The summary line: the count on the left, sorting and export on the right
+   (draft, point 4). */
+.rcs-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 32px;
+  margin: 16px 0 4px;
+}
+
+.rcs-summary .rcs-resmeta {
+  padding: 0;
+  margin: 0;
+  flex: 1 1 auto;
+}
+
+.rcs-summary-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-inline-start: auto;
 }
 
 .rcs-resmeta {
@@ -857,55 +1122,71 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   padding: 0;
 }
 
+/* The day divider of the draft (point 6): a centred badge with a line on each
+   side, sticky under the head while reading. */
 .rcs-day {
   position: sticky;
   top: var(--rcs-headh, 190px);
   z-index: 2;
   margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--rcs-muted);
-  padding: 14px 0 6px;
+  padding: 12px 0 4px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   background: var(--rcs-bg);
 }
 
+.rcs-day::before,
 .rcs-day::after {
   content: "";
   flex: 1;
   height: 1px;
-  background: var(--rcs-border);
+  background: var(--rcs-line);
 }
 
+.rcs-day span {
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: var(--rcs-neutral);
+  color: var(--rcs-fg);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+/* A hit is a Rocket.Chat message row (draft, point 6): 36 px avatar with a
+   4 px radius, name in bold, room as a link, time, tags. The hover spans the
+   whole width, as the message list of the client does. */
 .rcs-hit {
   position: relative;
   display: grid;
   grid-template-columns: 36px 1fr;
-  gap: 12px;
-  padding: 12px 14px;
-  margin: 0 -14px;
-  border-radius: var(--rcs-radius-lg);
-  border: 1px solid transparent;
+  gap: 0 8px;
+  padding: 8px 28px;
+  margin: 0 -28px;
+  border-radius: 0;
 }
 
 .rcs-hit:hover,
 .rcs-hit:focus-within {
-  background: var(--rcs-panel);
-  border-color: var(--rcs-border);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: var(--rcs-hover);
+}
+
+.rcs-hit:focus-visible {
+  outline: 2px solid var(--rcs-accent);
+  outline-offset: -2px;
 }
 
 .rcs-avatar {
   width: 36px;
   height: 36px;
-  border-radius: var(--rcs-radius);
+  border-radius: var(--rcs-radius-control);
   display: grid;
   place-items: center;
   color: #fff;
-  font-weight: 600;
-  font-size: 13px;
+  font-weight: 700;
+  font-size: 16px;
+  line-height: 1;
 }
 
 .rcs-hitbody {
@@ -915,14 +1196,15 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 .rcs-hmeta {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 4px 8px;
   flex-wrap: wrap;
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 20px;
 }
 
 .rcs-who {
-  font-weight: 600;
-  color: var(--rcs-fg);
+  font-weight: 700;
+  color: var(--rcs-titles);
 }
 
 .rcs-roomlink {
@@ -935,42 +1217,47 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 
 .rcs-roomlink:hover {
   color: var(--rcs-accent);
+  text-decoration: underline;
 }
 
 .rcs-roomlink svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
 }
 
 .rcs-hmeta time {
-  color: var(--rcs-hint);
+  color: var(--rcs-muted);
   font-size: 12px;
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
 }
 
+/* Tags in the shape of Rocket.Chat's "Owner" tag: 10/16 bold on the neutral
+   surface, 4 px radius. */
 .rcs-tag {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 18px;
-  padding: 0 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 500;
-  background: var(--rcs-panel-2);
-  color: var(--rcs-muted);
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--rcs-radius-control);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  background: var(--rcs-neutral);
+  color: var(--rcs-fg);
 }
 
 .rcs-tag svg {
-  width: 11px;
-  height: 11px;
+  width: 12px;
+  height: 12px;
 }
 
 .rcs-snippet {
-  margin: 4px 0 0;
+  margin: 2px 0 0;
   color: var(--rcs-fg);
   font-size: 14px;
-  line-height: 1.55;
+  line-height: 20px;
   overflow-wrap: anywhere;
 }
 
@@ -989,20 +1276,21 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 
 /* File name as a heading above the excerpt from the file content (K-043). */
 .rcs-filetitle {
-  margin: 6px 0 0;
+  margin: 2px 0 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  color: var(--rcs-fg);
-  font-size: 13px;
-  font-weight: 600;
+  gap: 4px;
+  color: var(--rcs-titles);
+  font-size: 14px;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
 .rcs-filetitle svg {
   flex: none;
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
+  color: var(--rcs-muted);
 }
 
 /* Image preview of an attachment (K-090): fixed height, width by the
@@ -1016,57 +1304,61 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   width: auto;
   max-width: 100%;
   object-fit: cover;
-  border-radius: var(--rcs-radius);
-  border: 1px solid var(--rcs-border);
+  border-radius: var(--rcs-radius-control);
+  border: 1px solid var(--rcs-line);
   background: var(--rcs-panel);
 }
 
+/* The attachment block of a hit: the name in a quiet card, as the draft
+   shows it. */
 .rcs-file {
   margin-top: 8px;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 12px 8px 8px;
-  border-radius: var(--rcs-radius);
-  border: 1px solid var(--rcs-border);
-  background: var(--rcs-panel);
-  font-size: 13px;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--rcs-radius-control);
+  border: 1px solid var(--rcs-line);
+  background: var(--rcs-panel-2);
+  font-size: 14px;
 }
 
 .rcs-fileicon {
-  width: 30px;
-  height: 30px;
-  border-radius: 4px;
-  display: grid;
+  padding: 0 4px;
+  border-radius: 2px;
+  display: inline-grid;
   place-items: center;
-  background: color-mix(in srgb, var(--rcs-error) 12%, transparent);
-  color: var(--rcs-error);
-  font: 700 10px/1 inherit;
+  background: var(--rcs-neutral);
+  color: var(--rcs-fg);
+  font: 700 10px/16px inherit;
 }
 
 .rcs-filename {
   overflow-wrap: anywhere;
 }
 
+/* The actions stay visible (no hover-only toolbox): Fuselage tertiary small
+   buttons. */
 .rcs-hitactions {
   display: flex;
-  gap: 10px;
+  gap: 4px;
   flex-wrap: wrap;
   align-items: center;
-  margin-top: 6px;
+  margin: 4px 0 0 -8px;
 }
 
+/* A link of the page (admin, notices, popovers): a quiet text link. The
+   tertiary buttons of the hit row are scoped below, so that the administration
+   keeps its inline links. */
 .rcs-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  display: inline;
   color: var(--rcs-accent);
   background: none;
   border: none;
   font: inherit;
   cursor: pointer;
   padding: 2px 4px;
-  border-radius: 4px;
+  border-radius: var(--rcs-radius-control);
   text-decoration: none;
 }
 
@@ -1074,9 +1366,32 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   text-decoration: underline;
 }
 
-.rcs-link svg {
-  width: 14px;
-  height: 14px;
+/* The actions of a hit stay visible (no hover-only toolbox): Fuselage
+   tertiary small buttons beside the message text. */
+.rcs-hitactions .rcs-link,
+.rcs-context .rcs-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.rcs-hitactions .rcs-link:hover,
+.rcs-context .rcs-link:hover {
+  text-decoration: none;
+  /* The row itself hovers in --rcs-hover; the action needs a step of its own,
+     otherwise nothing moves under the pointer. */
+  background: var(--rcs-selected);
+}
+
+.rcs-hitactions .rcs-link svg,
+.rcs-context .rcs-link svg {
+  width: 16px;
+  height: 16px;
 }
 
 .rcs-link--primary {
@@ -1125,41 +1440,47 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 }
 
 .rcs-facetgroup h3 {
-  margin: 0 0 6px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--rcs-hint);
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  color: var(--rcs-muted);
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
 }
 
 .rcs-facetgroup h3 button {
   border: 0;
   background: none;
   color: var(--rcs-accent);
-  font-size: 11.5px;
-  text-transform: none;
-  letter-spacing: 0;
+  font-size: 12px;
   font-weight: 500;
+  line-height: 16px;
   padding: 0;
   cursor: pointer;
 }
 
+.rcs-facetgroup h3 button:hover {
+  text-decoration: underline;
+}
+
+/* A row of the contextual bar: name and number on top, a thin bar below,
+   the hover carries the surface (draft, point 7). */
 .rcs-facet {
   position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 30px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 4px 8px 8px;
   border: 0;
-  border-radius: var(--rcs-radius);
+  border-radius: var(--rcs-radius-control);
   background: none;
   text-align: start;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--rcs-fg);
   cursor: pointer;
   overflow: hidden;
@@ -1169,8 +1490,8 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   content: "";
   position: absolute;
   left: 8px;
-  bottom: 3px;
-  height: 2px;
+  bottom: 4px;
+  height: 4px;
   width: var(--rcs-w, 0%);
   max-width: calc(100% - 16px);
   background: var(--rcs-border-strong);
@@ -1178,13 +1499,15 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 }
 
 .rcs-facet:hover {
-  background: var(--rcs-panel);
+  background: var(--rcs-hover);
 }
 
+/* The chosen facet stays legible in both themes: the selected surface with
+   the title tone (AA), the bar in the accent. */
 .rcs-facet--on {
-  background: color-mix(in srgb, var(--rcs-accent) 10%, var(--rcs-panel));
-  color: var(--rcs-accent);
-  font-weight: 600;
+  background: var(--rcs-selected);
+  color: var(--rcs-titles);
+  font-weight: 700;
 }
 
 .rcs-facet--on::after {
@@ -1208,16 +1531,18 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 }
 
 .rcs-facet--on .rcs-facetcount {
-  color: var(--rcs-accent);
+  color: var(--rcs-titles);
 }
 
+/* The syntax hint of the draft (point 7): a muted callout, no frame. */
 .rcs-tip {
-  font-size: 12.5px;
+  font-size: 12px;
+  line-height: 16px;
   color: var(--rcs-muted);
-  background: var(--rcs-panel);
-  border: 1px solid var(--rcs-border);
-  border-radius: var(--rcs-radius-lg);
-  padding: 12px 14px;
+  background: var(--rcs-panel-2);
+  border: 0;
+  border-radius: var(--rcs-radius-control);
+  padding: 12px 16px;
   margin: 0;
 }
 
@@ -1251,15 +1576,14 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   text-align: start;
   width: 100%;
   padding: 12px 14px;
-  border: 1px solid var(--rcs-border);
-  border-radius: var(--rcs-radius-lg);
+  border: 1px solid var(--rcs-line);
+  border-radius: var(--rcs-radius-control);
   background: var(--rcs-panel);
   cursor: pointer;
 }
 
 .rcs-relax button:hover {
   border-color: var(--rcs-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--rcs-accent) 14%, transparent);
 }
 
 .rcs-big {
@@ -1284,13 +1608,13 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 .rcs-footer {
   margin-top: 32px;
   padding-top: 14px;
-  border-top: 1px solid var(--rcs-border);
+  border-top: 1px solid var(--rcs-line);
   display: flex;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
   font-size: 12px;
-  color: var(--rcs-hint);
+  color: var(--rcs-muted);
 }
 
 .rcs-footer a {
@@ -1304,16 +1628,16 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 /* --------------------------------------------------------------- Notices */
 
 .rcs-notice {
-  background: var(--rcs-panel);
-  border: 1px solid var(--rcs-border);
-  border-radius: var(--rcs-radius);
+  background: var(--rcs-panel-2);
+  border: 0;
+  border-radius: var(--rcs-radius-control);
   padding: 10px 12px;
   margin: 10px 0;
   font-size: 14px;
 }
 
 .rcs-notice--error {
-  border-color: var(--rcs-error);
+  background: color-mix(in srgb, var(--rcs-error) 10%, var(--rcs-panel));
   color: var(--rcs-error);
 }
 
@@ -1374,6 +1698,11 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   .rcs-shell[data-embed="home"] .rcs-facets {
     position: static;
   }
+  /* The column becomes the bar above the list: no line on the left there. */
+  .rcs-shell[data-embed="home"] .rcs-side {
+    border-left: 0;
+    padding-left: 0;
+  }
   .rcs-shell[data-embed="home"] .rcs-facets-toggle {
     display: flex;
     align-items: center;
@@ -1431,14 +1760,13 @@ main[data-rcs-status="loading"] .rcs-roomhits {
     margin: 0 -16px;
     padding: 12px 16px 0;
   }
+  /* The message rows follow the narrower padding of the shell. */
+  .rcs-hit {
+    margin: 0 -16px;
+    padding: 8px 16px;
+  }
   .rcs-btntext {
     display: none;
-  }
-  .rcs-qask {
-    display: none;
-  }
-  .rcs-sort .rcs-seg button {
-    padding: 0 7px;
   }
 }
 
@@ -1823,7 +2151,10 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   flex-direction: column;
   gap: 22px;
   min-width: 0;
-  padding-top: 8px;
+  /* The contextual bar of Rocket.Chat (draft, point 7): a line on the left
+     and 24 px of air around the rows. */
+  padding: 16px 0 16px 24px;
+  border-left: 1px solid var(--rcs-line);
 }
 
 .rcs-side .rcs-facets {
@@ -1836,6 +2167,8 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   min-width: 0;
 }
 
+/* The heading of the block: 12/16 bold in the hint tone, as every heading of
+   Rocket.Chat's contextual bar (draft, point 7). */
 .rcs-savedtoggle {
   display: flex;
   align-items: center;
@@ -1846,11 +2179,10 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--rcs-hint);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  color: var(--rcs-muted);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
   cursor: pointer;
 }
 
@@ -1870,22 +2202,25 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   padding-top: 4px;
 }
 
+/* "Save search" as a Fuselage secondary button (draft, point 7). */
 .rcs-savednew {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  min-height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--rcs-border);
-  border-radius: var(--rcs-radius-lg);
-  background: var(--rcs-panel);
-  color: var(--rcs-fg);
-  font-size: 13px;
+  height: var(--rcs-control);
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--rcs-radius-control);
+  background: var(--rcs-neutral);
+  color: var(--rcs-titles);
+  font-size: 14px;
+  font-weight: 500;
   cursor: pointer;
 }
 
 .rcs-savednew:hover {
-  border-color: var(--rcs-border-strong);
+  background: var(--rcs-selected);
 }
 
 .rcs-savednew:disabled {
@@ -1894,12 +2229,12 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 }
 
 .rcs-savednew:disabled:hover {
-  border-color: var(--rcs-border);
+  background: var(--rcs-neutral);
 }
 
 .rcs-savednew svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 
 .rcs-savedempty {
@@ -1916,11 +2251,12 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   list-style: none;
 }
 
-/* From five entries on the list scrolls within itself (K-035): roughly five rows of height
-   (30rem = 420px at the 14-px root, one entry measures roughly 85px), the head and
-   "Delete history" stay in place. The bar is thin and takes the border and
-   text colour of the theme, so that it stays calm in light and dark. Without
-   overscroll-behavior: the mouse wheel passes from the end of the list into the column,
+/* The list scrolls within itself once it outgrows the box (K-035): the box is
+   30 rem high (420 px at the 14-px root); a row of the contextual bar measures
+   roughly 45 px, so about nine rows fit. Head and "Delete history" stay in
+   place. The bar is thin and takes the border and text colour of the theme, so
+   that it stays calm in light and dark. Without overscroll-behavior: the mouse
+   wheel passes from the end of the list into the column,
    instead of ending in a dead end. */
 .rcs-savedlist--scroll {
   max-height: 30rem;
@@ -1955,22 +2291,22 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   border-radius: var(--rcs-radius);
 }
 
+/* A saved search is a row of the contextual bar (draft, point 7): no card of
+   its own, hover carries the surface, the active one the selected surface. */
 .rcs-saveditem {
   display: grid;
-  gap: 4px;
-  padding: 8px 10px;
-  border: 1px solid var(--rcs-border);
-  border-radius: var(--rcs-radius-lg);
-  background: var(--rcs-panel);
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  padding: 8px;
+  border-radius: var(--rcs-radius-control);
   min-width: 0;
 }
 
-.rcs-saveditem--on {
-  border-color: var(--rcs-accent);
-  box-shadow: inset 2px 0 0 var(--rcs-accent);
-}
-
+/* The open button takes the row; the actions (refresh, clear the agent run,
+   delete) stand in the first row beside the entry, not on a line of their own. */
 .rcs-savedopen {
+  grid-column: 1;
+  grid-row: 1;
   display: grid;
   gap: 4px;
   width: 100%;
@@ -1981,6 +2317,14 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   font: inherit;
   text-align: start;
   cursor: pointer;
+}
+
+.rcs-saveditem:hover {
+  background: var(--rcs-hover);
+}
+
+.rcs-saveditem--on {
+  background: var(--rcs-selected);
 }
 
 .rcs-savedhead {
@@ -1994,8 +2338,9 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--rcs-titles);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -2051,14 +2396,18 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 }
 
 .rcs-savedchip {
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--rcs-chip, var(--rcs-panel));
-  font-size: 11px;
-  color: var(--rcs-muted);
+  padding: 0 4px;
+  border-radius: var(--rcs-radius-control);
+  background: var(--rcs-neutral);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--rcs-fg);
 }
 
 .rcs-savedactions {
+  grid-column: 2;
+  grid-row: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2283,11 +2632,11 @@ main[data-rcs-status="loading"] .rcs-roomhits {
    its own bar keeps the scrolling within the frame. All colours come from the
    base values, so that light and dark are right without a second rule. */
 .rcs-context {
-  margin-top: 12px;
-  border: 1px solid var(--rcs-border);
-  border-radius: var(--rcs-radius);
-  background: var(--rcs-panel);
-  overflow: hidden;
+  margin-top: 8px;
+  border-left: 2px solid var(--rcs-border-strong);
+  border-radius: 0;
+  background: none;
+  padding: 4px 0 4px 12px;
 }
 
 .rcs-contexthead {
@@ -2295,14 +2644,12 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 7px 12px;
-  border-bottom: 1px solid var(--rcs-border);
-  background: var(--rcs-panel-2);
+  padding: 0 0 4px;
   font-size: 12px;
 }
 
 .rcs-contexttitle {
-  font-weight: 600;
+  font-weight: 700;
   color: var(--rcs-muted);
 }
 
@@ -2317,28 +2664,25 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 
 .rcs-contextitem {
   display: flex;
-  gap: 10px;
-  padding: 10px 12px;
-  border-top: 1px solid var(--rcs-border);
+  gap: 8px;
+  padding: 4px 0;
 }
 
-.rcs-contextlist .rcs-contextitem:first-child {
-  border-top: 0;
-}
-
-/* The found passage carries a border and a surface: the border sits as an
-   inner shadow, so that the row does not jump by its width. */
+/* The found message carries the quiet surface of a thread inset; without a
+   frame, so that it does not compete with the hit itself. */
 .rcs-contextitem--target {
-  background: color-mix(in srgb, var(--rcs-accent) 7%, transparent);
-  box-shadow: inset 0 0 0 1px var(--rcs-accent);
+  background: var(--rcs-panel-2);
+  border-radius: var(--rcs-radius-control);
+  margin: 0 -8px;
+  padding: 4px 8px;
 }
 
 .rcs-avatar--context {
   flex: none;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  font-size: 10px;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--rcs-radius-control);
+  font-size: 12px;
 }
 
 .rcs-contextbody {
@@ -2604,32 +2948,36 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 
 /* ------------------------------------------------------- Export (K-048) */
 
-/* The footer of the result list: choice and button in one row, below the
-   last row. Without results it does not exist (the frame then does not draw it
-   at all). */
+/* The export of the summary line (draft, point 4): the format select and the
+   "Exportieren" button stand beside the sorting, not below the list. */
 .rcs-export {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 14px 0 2px;
-  border-top: 1px solid var(--rcs-border);
-  margin-top: 10px;
   font-size: 13px;
   color: var(--rcs-muted);
 }
 
+/* The label names the field for screen readers; the draft shows only the value. */
 .rcs-exportlabel {
-  color: var(--rcs-muted);
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .rcs-exportselect {
+  height: 32px;
+  padding: 0 6px;
   font: inherit;
-  color: var(--rcs-fg);
-  background: var(--rcs-surface);
-  border: 1px solid var(--rcs-border);
-  border-radius: 6px;
-  padding: 4px 6px;
+  font-size: 13px;
+  color: var(--rcs-titles);
+  background: var(--rcs-panel);
+  border: 1px solid var(--rcs-border-strong);
+  border-radius: var(--rcs-radius-control);
 }
 
 /* The message takes the whole width: it stands below the row and should not
@@ -2648,24 +2996,25 @@ main[data-rcs-status="loading"] .rcs-roomhits {
 .rcs-roomhits {
   margin: 0 0 12px;
   padding: 0 0 12px;
-  border-bottom: 1px solid var(--rcs-border);
+  border-bottom: 1px solid var(--rcs-line);
 }
 
 .rcs-roomhitshead {
   margin: 0 0 6px;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
   color: var(--rcs-muted);
 }
 
 .rcs-roomhit {
   display: grid;
-  grid-template-columns: 24px 1fr;
-  gap: 10px;
+  grid-template-columns: 36px 1fr;
+  gap: 0 8px;
   padding: 8px 10px;
   margin-bottom: 6px;
-  border: 1px solid var(--rcs-border);
-  border-radius: var(--rcs-radius);
+  border: 1px solid var(--rcs-line);
+  border-radius: var(--rcs-radius-control);
   background: var(--rcs-panel);
   color: var(--rcs-fg);
   text-decoration: none;
@@ -2692,11 +3041,15 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--rcs-muted);
+  width: 36px;
+  height: 36px;
+  border-radius: var(--rcs-radius-control);
+  background: var(--rcs-neutral);
+  color: var(--rcs-fg);
 }
 .rcs-roomhiticon svg {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 
 .rcs-roomhitbody {

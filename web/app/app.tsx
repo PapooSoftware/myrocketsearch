@@ -31,9 +31,9 @@ import {
   type SuggestResponse,
   type Tokens,
 } from "./api.ts";
-import { FilterChips } from "./filters.tsx";
+import { FilterChips, SortSelect } from "./filters.tsx";
 import { AgentView } from "./agent/panel.tsx";
-import { HitList, type ContextState, type MoreResult } from "./hits.tsx";
+import { ExportBar, HitList, type ContextState, type MoreResult } from "./hits.tsx";
 import { countLabel, hitCountOf } from "./hitcount.ts";
 import { saveFile } from "./download.ts";
 import { Icon } from "./icons.tsx";
@@ -342,8 +342,6 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
   const popRef = useRef<HTMLDivElement | null>(null);
   /** Person names resolved once (user name -> name) for the chips. */
   const [authorLabels, setAuthorLabels] = useState<Map<string, string>>(() => new Map());
-  /** The "Ask" button in the head opens the agent view; every click counts. */
-  const [agentOpen, setAgentOpen] = useState(0);
   const [agentClose, setAgentClose] = useState(0);
   /** The own saved searches, newest first (K-024). */
   const [saved, setSaved] = useState<SavedEntry[]>([]);
@@ -517,7 +515,10 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
       setSuggest(undefined);
     };
     window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
+    // Guarded like in hits.tsx (K-082): a flush can land after the environment is gone.
+    return () => {
+      if (typeof window !== "undefined") window.removeEventListener("popstate", onPop);
+    };
   }, [config]);
 
   // The hint at the search line promises "/" as a jump into the field; here is
@@ -543,7 +544,9 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
       setChosen(true);
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      if (typeof window !== "undefined") window.removeEventListener("keydown", onKey);
+    };
   }, [state.view, keysOpen]);
 
   // Tab selects the field when the focus comes in from outside (K-092): the
@@ -1169,6 +1172,10 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
       // An open filter popover catches Escape itself and closes;
       // the page beneath stays standing.
       if (document.querySelector(".rcs-fpop:not([hidden])") !== null) return;
+      // The sort choice is a dropdown of its own and catches Escape as well;
+      // without this line a second listener on the same window would close the
+      // context block or even the overlay (measured in the review).
+      if (document.querySelector(".rcs-sortlist:not([hidden])") !== null) return;
       // The source at a citation number closes itself as well; an
       // Escape may not take the overlay along here.
       if (document.querySelector("[data-rcs-cite-preview]") !== null) return;
@@ -1471,7 +1478,8 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
             </div>
 
             <form class="rcs-searchform" role="search" onSubmit={submit} ref={formRef}>
-              <div class="rcs-qbox">
+              <div class="rcs-searchrow">
+                <div class="rcs-qbox">
                 <Icon name="search" class="rcs-qicon" />
                 <label class="rcs-visually-hidden" for="rcs-q">
                   {t("app.searchPlaceholder")}
@@ -1542,24 +1550,7 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
                 <kbd class="rcs-qkey" title={t("app.slashHint")}>
                   /
                 </kbd>
-                <button
-                  type="button"
-                  class="rcs-button rcs-qask"
-                  title={agentConfig?.enabled === true ? t("agent.questionLabel") : t("agent.unavailable")}
-                  disabled={agentConfig?.enabled !== true}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    setAgentOpen((value) => value + 1);
-                  }}
-                >
-                  <Icon name="spark" />
-                  {t("app.askButton")}
-                  {/* A locked button is not focusable; without this text
-                      the page names no reason (finding M17 from the search page report). */}
-                  {agentConfig?.enabled === true ? null : (
-                    <span class="rcs-visually-hidden"> – {t("agent.unavailable")}</span>
-                  )}
-                </button>
+                </div>
                 <button type="submit" class="rcs-button rcs-button--primary rcs-qgo">
                   {t("app.searchButton")}
                 </button>
@@ -1690,6 +1681,8 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
                 onChange={(patch) => navigate(patch)}
                 onReset={resetFilters}
                 facetRoomNames={facetRoomNamesOf(result)}
+                facetRoomCounts={facetRoomCountsOf(result)}
+                facetAuthorCounts={facetAuthorCountsOf(result)}
                 authorLabels={authorLabels}
               />
             ) : null}
@@ -1713,7 +1706,6 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
                 config={agentConfig}
                 result={result}
                 language={language}
-                openSignal={agentOpen}
                 closeSignal={agentClose}
                 {...(restored !== undefined ? { restore: restored } : {})}
                 restoreSignal={restoreSignal}
@@ -1750,7 +1742,22 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
                   {searchFailure === undefined ? t("app.error") : errorText(searchFailure, t)}
                 </p>
               ) : null}
-              {result ? <ResultSummary t={t} result={result} /> : null}
+              {/* The summary line carries the count, the sorting and the
+                  export (draft, point 4). Sorting and export stand there
+                  before the first answer too — as the filter row always did. */}
+              {config !== undefined || result !== undefined ? (
+                <div class="rcs-summary">
+                  {result !== undefined ? <ResultSummary t={t} result={result} /> : <div class="rcs-resmeta" />}
+                  <div class="rcs-summary-tools">
+                    {config !== undefined && config.filters.sort ? (
+                      <SortSelect t={t} value={state.sort} onChange={(mode) => navigate({ sort: mode })} />
+                    ) : null}
+                    {result !== undefined && result.total > 0 ? (
+                      <ExportBar t={t} listKey={searchKey} onExport={exportHits} />
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
               {/* A room row is a hit, only not in a message
                   (K-070): as long as it is there, "no hits" would be wrong. */}
               {result !== undefined &&
@@ -1778,7 +1785,6 @@ export function App({ basePath, getTokens, getGeneration, onNeedSession }: AppPr
                   loadingMore={loadingMore}
                   listKey={searchKey}
                   loadCited={loadCited}
-                  onExport={exportHits}
                 />
               ) : null}
             </main>
@@ -1809,6 +1815,23 @@ function facetRoomNamesOf(result: SearchResponse | undefined): Map<string, strin
   const names = new Map<string, string>();
   for (const facet of result?.facets.rooms ?? []) if (facet.name) names.set(facet.key, facet.name);
   return names;
+}
+
+// The hit counts of the current result, for the rows of the two filter popups
+// (draft, point 3). They come from the hit facet and from nothing else: a room or
+// a person without a facet entry gets no number, never a 0. They describe the
+// whole search, not only the page that is loaded (appendPage keeps the facet
+// of the first page), so they never owe their freshness to a previous search.
+function facetRoomCountsOf(result: SearchResponse | undefined): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const facet of result?.facets.rooms ?? []) counts.set(facet.key, facet.count);
+  return counts;
+}
+
+function facetAuthorCountsOf(result: SearchResponse | undefined): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const facet of result?.facets.authors ?? []) counts.set(facet.key, facet.count);
+  return counts;
 }
 
 /**

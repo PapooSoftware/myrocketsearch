@@ -108,11 +108,6 @@ export interface HitListProps {
    * of a citation would run into the void.
    */
   loadCited?: (id: string) => Promise<SearchHit | undefined>;
-  /**
-   * Fetches the current hit set as a file (K-048). The call belongs
-   * up: only the frame knows the search, the language and the login.
-   */
-  onExport: (format: ExportFormat) => Promise<void>;
 }
 
 /**
@@ -209,7 +204,6 @@ export function HitList({
   loadingMore,
   listKey,
   loadCited,
-  onExport,
 }: HitListProps) {
   /** Id of the hit a citation points at (for the highlight). */
   const [cited, setCited] = useState<string | undefined>(undefined);
@@ -417,7 +411,11 @@ export function HitList({
         ) : null}
         {groups.map((group) => (
           <section key={group.key} aria-label={group.label}>
-            {group.label ? <h2 class="rcs-day">{group.label}</h2> : null}
+            {group.label ? (
+              <h2 class="rcs-day">
+                <span>{group.label}</span>
+              </h2>
+            ) : null}
             {group.hits.map((hit) => (
               <HitRow
                 key={hit.id}
@@ -433,7 +431,6 @@ export function HitList({
           </section>
         ))}
       </div>
-      {result.total > 0 ? <ExportBar t={t} listKey={listKey} onExport={onExport} /> : null}
       {result.nextCursor ? (
         <>
           <div class="rcs-more">
@@ -776,15 +773,15 @@ function ContextRow({
 }
 
 /**
- * Footer of the hit list: the hits as a file (K-048).
+ * Export bar of the summary line (K-048, draft point 4): the format select and
+ * the "Exportieren" button stand beside the sorting, not below the list.
  *
- * No dialog, no second page: a selection and a button. The button
- * deliberately gets no `disabled` during the run — Chromium takes the focus away from a
- * disabled button, and whoever stands here with the keyboard would lose
- * it during the export. The lock sits in the ref; the running attempt stands as
- * text.
+ * No dialog, no second page. The button deliberately gets no `disabled` during the run —
+ * Chromium takes the focus away from a disabled button, and whoever stands here
+ * with the keyboard would lose it during the export. The lock sits in the ref;
+ * the running attempt stands as text.
  */
-function ExportBar({
+export function ExportBar({
   t,
   listKey,
   onExport,

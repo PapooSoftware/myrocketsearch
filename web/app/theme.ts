@@ -235,6 +235,18 @@ export function applyTheme(doc: Document, theme: RocketTheme): void {
   );
   // Weakest text (hints, placeholders, facet heads).
   style.setProperty("--rcs-hint", mixColors(theme.muted, theme.background, 0.45));
+  // The surfaces and the soft stroke of the Fuselage look of Rocket.Chat 8.9
+  // (the approved 2.1.0 draft): select boxes, chips, hovers, dividers.
+  // Mixed from surface and text so that they follow every client theme.
+  const dark = theme.mode === "dark";
+  style.setProperty("--rcs-neutral", mixColors(theme.panel, theme.foreground, dark ? 0.12 : 0.12));
+  style.setProperty("--rcs-hover", mixColors(theme.panel, theme.foreground, dark ? 0.18 : 0.06));
+  // "Chosen" has to be stronger than "neutral" in both modes; the draft carries
+  // #e4e7ea for neutral and #d7dbe0 for selected on the light page.
+  style.setProperty("--rcs-selected", mixColors(theme.panel, theme.foreground, dark ? 0.22 : 0.18));
+  style.setProperty("--rcs-line", mixColors(theme.panel, theme.foreground, dark ? 0.08 : 0.05));
+  style.setProperty("--rcs-titles", dark ? theme.foreground : mixColors(theme.foreground, "#000000", 0.12));
+  style.setProperty("--rcs-soft", mixColors(theme.panel, theme.accent, dark ? 0.3 : 0.14));
   // Highlighting of the search terms (K-033): neutral grey, no yellow. The same
   // pairs stand in the stylesheet (font 11.0:1 light, 7.7:1 dark).
   style.setProperty("--rcs-mark", theme.mode === "dark" ? "#404650" : "#d3d8df");
@@ -260,6 +272,12 @@ export function clearTheme(doc: Document): void {
     "--rcs-accent-fg",
     "--rcs-mark",
     "--rcs-mark-fg",
+    "--rcs-neutral",
+    "--rcs-hover",
+    "--rcs-selected",
+    "--rcs-line",
+    "--rcs-titles",
+    "--rcs-soft",
     "--rcs-font",
     "--rcs-error",
   ]) {

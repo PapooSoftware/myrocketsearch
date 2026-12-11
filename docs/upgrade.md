@@ -24,11 +24,11 @@ then pull the image:
 
 ```bash
 cd myrocketsearch
-# 1. the files of the new release (replace 2.0.0 / v2.0.0 with the new tag)
+# 1. the files of the new release (replace 2.1.0 / v2.1.0 with the new tag)
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v2.0.0/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v2.1.0/deploy/compose.example.yml -o compose.yml
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v2.0.0/deploy/env.example -o env.example
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v2.1.0/deploy/env.example -o env.example
 
 # 2. keep the image that is running now, for a rollback - before MRS_VERSION in
 #    .env changes
@@ -51,7 +51,7 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:2.0.0 init
+  ghcr.io/papoosoftware/myrocketsearch:2.1.0 init
 
 # 5. switch
 docker compose pull
@@ -67,6 +67,16 @@ walks through that.
 
 Settings in `data.sqlite` and the index survive. The indexer resumes the change
 stream at the stored position.
+
+## 2.0.0 → 2.1.0: the normal case
+
+Update as in the normal case above; the new `compose.yml` and `env.example`
+bring nothing new besides the version. 2.1.0 changes only the look of the search
+page (Rocket.Chat's layout, filters as select boxes, sorting and export in the
+summary line) — no setting, no endpoint, no index change. One detail: the
+default of `filters.order` no longer names `sort`, because sorting moved out of
+the filter bar. A stored value that still contains `sort` stays valid; the entry
+is simply ignored.
 
 ## 1.1.1 → 2.0.0: new compose file, no `init` change, check direct API callers
 
@@ -232,9 +242,9 @@ docker volume ls | grep -E 'mrs-opensearch-data|mrs-search-data'   # still there
 
 # 2. the files of the new release, as in the normal case
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v2.0.0/deploy/compose.example.yml -o compose.yml
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v2.1.0/deploy/compose.example.yml -o compose.yml
 curl -fsSL --proto '=https' --proto-redir '=https' \
-  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v2.0.0/deploy/env.example -o env.example
+  https://raw.githubusercontent.com/PapooSoftware/myrocketsearch/v2.1.0/deploy/env.example -o env.example
 
 # 3. one init run: it keeps the name, pins the old volume names and keeps 8080
 docker run --rm -it --network host \
@@ -243,7 +253,7 @@ docker run --rm -it --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   --group-add "$(stat -c '%g' /var/run/docker.sock)" \
   -e MRS_INIT_NAME="$(basename "$PWD")" \
-  ghcr.io/papoosoftware/myrocketsearch:2.0.0 init
+  ghcr.io/papoosoftware/myrocketsearch:2.1.0 init
 
 # 4. the new variables are in .env; set MRS_VERSION to the new tag
 grep -E 'COMPOSE_PROJECT_NAME|RCSEARCH_HOST_PORT|RCSEARCH_(OPENSEARCH|SEARCH)_VOLUME' .env
