@@ -32,6 +32,19 @@ at least the minor version.
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-11
+
+### Changed
+
+- **Focus without the blue frame.** The search field, the search field of the
+  room and person popup, an open select box and the keyboard focus of a hit or
+  a room hit no longer draw a frame or a ring in the accent colour. The focus
+  shows as the neutral strong border, the keyboard focus as an outline in the
+  muted step (4.85:1 on the light, 6.15:1 on the dark surface, above the 3:1 of
+  WCAG 2.4.11). The search field no longer draws a second frame inside its box
+  on keyboard focus. A test keeps every focus and open rule of the stylesheet
+  free of the accent (`test/web/focus-neutral.test.ts`).
+
 ## [2.1.0] - 2026-12-11
 
 ### Changed
