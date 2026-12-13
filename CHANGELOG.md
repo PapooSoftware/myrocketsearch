@@ -32,6 +32,22 @@ at least the minor version.
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-11
+
+### Changed
+
+- **The suggestion panel sits under the search field again.** Since 2.1.0 the
+  panel stood outside the form, and no ancestor of it was positioned: `top: 100%`
+  then meant the height of the window, so it hung at the bottom edge, as wide as
+  the window. It now lives inside the search field's box, which carries
+  `position: relative`; the panel opens right below the field, as wide as the
+  field.
+
+- **No date badge over the hits.** The sticky day badge of the new layout hung
+  over the first row while scrolling and is gone (11.12.2026). The hits follow
+  each other without a day heading, the time of a hit still carries the full
+  date as its title.
+
 ## [2.1.1] - 2026-12-11
 
 ### Changed

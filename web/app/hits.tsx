@@ -15,7 +15,7 @@ import { sanitizeSnippet } from "./agent/sanitize.ts";
 import { Icon } from "./icons.tsx";
 import type { Translator } from "./i18n.ts";
 import { MessageMarkdown } from "./markdown.tsx";
-import { dayKey, dayLabel, formatDate, formatStamp, formatTime, permalink, roomLink } from "./state.ts";
+import { formatDate, formatStamp, formatTime, permalink, roomLink } from "./state.ts";
 
 /**
  * A citation of the agent points at a message. The agent view does not know the
@@ -365,14 +365,6 @@ export function HitList({
     };
   }, [cited, loaded]);
 
-  const groups: Array<{ key: string; label: string; hits: SearchHit[] }> = [];
-  for (const hit of result.hits) {
-    const key = dayKey(hit.ts);
-    const last = groups[groups.length - 1];
-    if (last !== undefined && last.key === key) last.hits.push(hit);
-    else groups.push({ key, label: dayLabel(hit.ts, language), hits: [hit] });
-  }
-
   const roomRows = (result.roomHits ?? []).slice(0, ROOM_HITS_MAX);
 
   return (
@@ -409,26 +401,17 @@ export function HitList({
             />
           </section>
         ) : null}
-        {groups.map((group) => (
-          <section key={group.key} aria-label={group.label}>
-            {group.label ? (
-              <h2 class="rcs-day">
-                <span>{group.label}</span>
-              </h2>
-            ) : null}
-            {group.hits.map((hit) => (
-              <HitRow
-                key={hit.id}
-                t={t}
-                language={language}
-                hit={hit}
-                list={result}
-                cited={hit.id === cited}
-                context={context?.id === hit.id ? context : undefined}
-                onContext={() => onContext(hit.id)}
-              />
-            ))}
-          </section>
+        {result.hits.map((hit) => (
+          <HitRow
+            key={hit.id}
+            t={t}
+            language={language}
+            hit={hit}
+            list={result}
+            cited={hit.id === cited}
+            context={context?.id === hit.id ? context : undefined}
+            onContext={() => onContext(hit.id)}
+          />
         ))}
       </div>
       {result.nextCursor ? (

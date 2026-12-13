@@ -150,7 +150,7 @@ kbd {
    rows while scrolling (measured in the browser suite). */
 .rcs-shell[data-embed="home"] .rcs-head,
 .rcs-shell[data-embed="overlay"] .rcs-head {
-  position: static;
+  position: relative;
 }
 
 .rcs-titlerow {
@@ -1125,37 +1125,6 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   padding: 0;
 }
 
-/* The day divider of the draft (point 6): a centred badge with a line on each
-   side, sticky under the head while reading. */
-.rcs-day {
-  position: sticky;
-  top: var(--rcs-headh, 190px);
-  z-index: 2;
-  margin: 0;
-  padding: 12px 0 4px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--rcs-bg);
-}
-
-.rcs-day::before,
-.rcs-day::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background: var(--rcs-line);
-}
-
-.rcs-day span {
-  padding: 2px 8px;
-  border-radius: 12px;
-  background: var(--rcs-neutral);
-  color: var(--rcs-fg);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 16px;
-}
 
 /* A hit is a Rocket.Chat message row (draft, point 6): 36 px avatar with a
    4 px radius, name in bold, room as a link, time, tags. The hover spans the
@@ -2563,7 +2532,6 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   width: 100%;
 }
 
-
 /* Status card "Connection to Rocket.Chat" (K-037). One row per check point:
    state, title, hint. The state stands there as a word, not only as a colour:
    the colour alone would be no statement for colour weakness. */
@@ -2625,7 +2593,6 @@ main[data-rcs-status="loading"] .rcs-roomhits {
   grid-column: 2;
   font-size: 0.9em;
 }
-
 
 /* ------------------------------------------------------------ Context (K-040) */
 
